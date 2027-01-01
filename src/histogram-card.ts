@@ -104,7 +104,9 @@ export class HistogramCard extends LitElement {
       });
       entities.forEach((entity) => {
         const entityHistory = historyByEntity[entity] ?? [];
-        values[entity] = entityHistory.map((entry) => Number(entry.s ?? entry.state)).filter(Number.isFinite);
+        values[entity] = entityHistory
+          .map((entry) => this.parseNumericState(entry.s ?? entry.state))
+          .filter(Number.isFinite);
         const firstEntry = entityHistory[0];
         const fields =
           firstEntry && typeof firstEntry === 'object' && !Array.isArray(firstEntry)
@@ -347,7 +349,27 @@ export class HistogramCard extends LitElement {
   }
 
   private formatNumber(value: number): string {
-    return Number(value.toPrecision(4)).toLocaleString();
+    return Number(value.toPrecision(4)).toLocaleString('en-GB');
+  }
+
+  private parseNumericState(raw: string | number | undefined): number {
+    if (typeof raw === 'number') return raw;
+    if (typeof raw !== 'string') return Number.NaN;
+
+    const trimmed = raw.trim();
+    if (trimmed === '') return Number.NaN;
+
+    const dotIndex = trimmed.lastIndexOf('.');
+    const commaIndex = trimmed.lastIndexOf(',');
+    let normalized = trimmed;
+
+    if (dotIndex >= 0 && commaIndex >= 0) {
+      normalized = commaIndex > dotIndex ? trimmed.replace(/\./g, '').replace(',', '.') : trimmed.replace(/,/g, '');
+    } else if (commaIndex >= 0) {
+      normalized = trimmed.replace(',', '.');
+    }
+
+    return Number(normalized);
   }
 
   static styles = css`
