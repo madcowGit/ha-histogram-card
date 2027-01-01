@@ -25,6 +25,7 @@ export class HistogramCard extends LitElement {
   @state() private loading = false;
   @state() private historyError = '';
   @state() private historyDiagnostic = '';
+  @state() private historyData = '';
 
   private refreshTimer?: number;
   private requestId = 0;
@@ -75,6 +76,7 @@ export class HistogramCard extends LitElement {
       this.loading = false;
       this.historyError = '';
       this.historyDiagnostic = '';
+      this.historyData = '';
       return;
     }
 
@@ -83,6 +85,7 @@ export class HistogramCard extends LitElement {
     this.loading = true;
     this.historyError = '';
     this.historyDiagnostic = '';
+    this.historyData = '';
     try {
       const query = new URLSearchParams({
         end_time: end.toISOString(),
@@ -94,6 +97,7 @@ export class HistogramCard extends LitElement {
         `history/period/${start.toISOString()}?${query}`,
       );
       if (requestId !== this.requestId) return;
+      this.historyData = JSON.stringify(history, null, 2);
       const values: Record<string, number[]> = {};
       const diagnostics: string[] = [];
       const historyByEntity: Record<string, HistoryState[]> = {};
@@ -262,6 +266,7 @@ export class HistogramCard extends LitElement {
                 </div>
                 <div class="message">${this.historyDiagnostic}</div>
               `}
+          ${this.historyData ? html`<pre class="history-data">${this.historyData}</pre>` : ''}
           <div class="period">Last ${this.formatNumber(this.config.period_days ?? 10)} days</div>
         </div>
       </ha-card>
@@ -444,6 +449,17 @@ export class HistogramCard extends LitElement {
       font-size: 11px;
       text-align: right;
       padding: 0 8px 4px;
+    }
+    .history-data {
+      max-height: 320px;
+      overflow: auto;
+      margin: 8px;
+      padding: 8px;
+      color: var(--secondary-text-color);
+      background: var(--secondary-background-color);
+      font-size: 10px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
     }
     .message {
       color: var(--secondary-text-color);
