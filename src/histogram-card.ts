@@ -81,9 +81,7 @@ export class HistogramCard extends LitElement {
     this.loading = true;
     this.historyError = '';
     try {
-      const history = await this.hass.callWS<
-        HistoryState[][] | HistoryState[] | Record<string, HistoryState[]>
-      >({
+      const history = await this.hass.callWS<HistoryState[][] | HistoryState[] | Record<string, HistoryState[]>>({
         type: 'history/history_during_period',
         start_time: start.toISOString(),
         end_time: end.toISOString(),
