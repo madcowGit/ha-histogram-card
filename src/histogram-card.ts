@@ -96,30 +96,40 @@ export class HistogramCard extends LitElement {
 
     const end = new Date();
     const start = new Date(end.getTime() - Math.max(0.01, this.config.period_days ?? 10) * 86400000);
-    const query = new URLSearchParams({
-      end_time: end.toISOString(),
-      filter_entity_id: entities.join(','),
-      no_attributes: '1',
-    });
-    const path = `history/period/${start.toISOString()}?${query}`;
     this.loading = true;
     this.historyError = '';
     this.historyDiagnostic = '';
     this.historyData = '';
-    this.historyStatus = `Requesting /api/${path}`;
+    this.historyStatus = 'Requesting history over WebSocket.';
     try {
-      const history = await this.hass.callApi<HistoryState[][] | HistoryState[]>('GET', path);
+      const history = await this.hass.callWS<HistoryState[][] | HistoryState[] | Record<string, HistoryState[]>>({
+        type: 'history/history_during_period',
+        start_time: start.toISOString(),
+        end_time: end.toISOString(),
+        entity_ids: entities,
+        include_start_time_state: true,
+        minimal_response: true,
+        no_attributes: true,
+      });
       if (requestId !== this.requestId) return;
       this.historyData = JSON.stringify(history, null, 2);
-      this.historyStatus = `Response received (${Array.isArray(history) ? history.length : 'non-array'} groups).`;
+      this.historyStatus = `WebSocket response received (${
+        Array.isArray(history) ? history.length : Object.keys(history).length
+      } groups).`;
       const values: Record<string, number[]> = {};
       const diagnostics: string[] = [];
       const historyByEntity: Record<string, HistoryState[]> = {};
-      const records = history.flatMap((entry) => (Array.isArray(entry) ? entry : [entry]));
-      records.forEach((entry) => {
-        const entity = entry.entity_id ?? (entities.length === 1 ? entities[0] : undefined);
-        if (entity) (historyByEntity[entity] ??= []).push(entry);
-      });
+      if (Array.isArray(history)) {
+        const records = history.flatMap((entry) => (Array.isArray(entry) ? entry : [entry]));
+        records.forEach((entry) => {
+          const entity = entry.entity_id ?? (entities.length === 1 ? entities[0] : undefined);
+          if (entity) (historyByEntity[entity] ??= []).push(entry);
+        });
+      } else {
+        entities.forEach((entity) => {
+          historyByEntity[entity] = history[entity] ?? [];
+        });
+      }
       entities.forEach((entity) => {
         const entityHistory = historyByEntity[entity] ?? [];
         values[entity] = entityHistory
