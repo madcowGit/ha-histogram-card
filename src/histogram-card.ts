@@ -81,19 +81,26 @@ export class HistogramCard extends LitElement {
     this.loading = true;
     this.historyError = '';
     try {
-      const history = await this.hass.callWS<HistoryState[][]>({
+      const history = await this.hass.callWS<
+        HistoryState[][] | HistoryState[] | Record<string, HistoryState[]>
+      >({
         type: 'history/history_during_period',
         start_time: start.toISOString(),
         end_time: end.toISOString(),
         entity_ids: entities,
         minimal_response: true,
+        no_attributes: true,
       });
       if (requestId !== this.requestId) return;
       const values: Record<string, number[]> = {};
       entities.forEach((entity, index) => {
-        values[entity] = (history[index] ?? [])
-          .filter((entry) => new Date(entry.last_changed).getTime() >= start.getTime())
-          .map((entry) => Number(entry.state))
+        const entityHistory = this.getEntityHistory(history, entity, index);
+        values[entity] = entityHistory
+          .filter((entry) => {
+            const timestamp = this.getHistoryEntryTimestamp(entry);
+            return timestamp === undefined || timestamp >= start.getTime();
+          })
+          .map((entry) => Number(entry.s ?? entry.state))
           .filter(Number.isFinite);
       });
       this.samples = values;
@@ -238,6 +245,38 @@ export class HistogramCard extends LitElement {
         </div>
       </ha-card>
     `;
+  }
+
+  private getEntityHistory(
+    history: HistoryState[][] | HistoryState[] | Record<string, HistoryState[]>,
+    entity: string,
+    index: number,
+  ): HistoryState[] {
+    if (!Array.isArray(history)) {
+      return history[entity] ?? [];
+    }
+
+    const positioned = history[index];
+    if (Array.isArray(positioned)) return positioned;
+
+    return (history as HistoryState[]).filter((entry) => entry.entity_id === entity);
+  }
+
+  private getHistoryEntryTimestamp(entry: HistoryState): number | undefined {
+    const raw = entry.lc ?? entry.last_changed ?? entry.lu ?? entry.last_updated;
+    if (raw === undefined || raw === null || raw === '') return undefined;
+
+    if (typeof raw === 'number') {
+      return raw < 1000000000000 ? raw * 1000 : raw;
+    }
+
+    const numeric = Number(raw);
+    if (Number.isFinite(numeric)) {
+      return numeric < 1000000000000 ? numeric * 1000 : numeric;
+    }
+
+    const timestamp = new Date(raw).getTime();
+    return Number.isFinite(timestamp) ? timestamp : undefined;
   }
 
   private buildChart(seriesConfigs: HistogramSeriesConfig[]): {

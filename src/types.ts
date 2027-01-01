@@ -27,8 +27,13 @@ export interface HistogramCardConfig extends LovelaceCardConfig {
 }
 
 export interface HistoryState {
-  state: string;
-  last_changed: string;
+  state?: string | number;
+  s?: string | number;
+  entity_id?: string;
+  last_changed?: string | number;
+  lc?: string | number;
+  last_updated?: string | number;
+  lu?: string | number;
 }
 
 export interface HistogramBin {
