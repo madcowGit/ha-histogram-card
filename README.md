@@ -7,6 +7,10 @@ A custom Home Assistant Lovelace card that fetches historical sensor data (using
 
 Based on the [boilerplate-card](https://github.com/custom-cards/boilerplate-card) structure.
 
+## Screenshot
+
+![Histogram Card Preview](docs/screenshot.svg)
+
 ## Installation
 
 ### HACS (Home Assistant Community Store)

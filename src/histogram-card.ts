@@ -19,7 +19,7 @@ console.info(
   type: 'ha-histogram-card',
   name: 'Histogram Card',
   description: 'Displays historical sensor measurements as a customizable histogram with overlaid series.',
-  preview: true,
+  preview: false,
 });
 
 @customElement('ha-histogram-card')
