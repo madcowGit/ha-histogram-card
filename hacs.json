@@ -1,6 +1,6 @@
 {
   "name": "Histogram Card",
-  "content_in_root": false,
+  "content_in_root": true,
   "filename": "ha-histogram-card.js",
   "render_readme": true,
   "homeassistant": "2023.1.0",
