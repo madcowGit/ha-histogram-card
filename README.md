@@ -2,6 +2,7 @@
 
 ![HACS](https://img.shields.io/badge/HACS-Custom-orange.svg)
 ![Home Assistant](https://img.shields.io/badge/Home%20Assistant-Lovelace-blue.svg)
+![Histogram Card preview](assets/histogram-card-preview.svg)
 
 A Home Assistant Lovelace card that turns numeric sensor history into configurable histograms. Use one or more sensors, with independent bin definitions per series, and configure the graph from the visual editor.
 
