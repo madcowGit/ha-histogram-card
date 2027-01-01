@@ -157,6 +157,8 @@ export class HistogramCard extends LitElement {
     const plotHeight = SVG_HEIGHT - PLOT.top - PLOT.bottom;
     const domainMin = chart.min;
     const domainSpan = chart.max - chart.min || 1;
+    const historyData =
+      this.historyData || (this.loading ? 'Waiting for history response…' : 'No history response captured.');
     const valueToY = (value: number): number => PLOT.top + plotHeight * (1 - value / maxValue);
     const xToCoord = (value: number): number => PLOT.left + ((value - domainMin) / domainSpan) * plotWidth;
     const barWidthPercent = Math.min(100, Math.max(1, this.config.bar_width ?? 100)) / 100;
@@ -266,7 +268,8 @@ export class HistogramCard extends LitElement {
                 </div>
                 <div class="message">${this.historyDiagnostic}</div>
               `}
-          ${this.historyData ? html`<pre class="history-data">${this.historyData}</pre>` : ''}
+          <div class="message">Raw history response (debug)</div>
+          <pre class="history-data">${historyData}</pre>
           <div class="period">Last ${this.formatNumber(this.config.period_days ?? 10)} days</div>
         </div>
       </ha-card>
