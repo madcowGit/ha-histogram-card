@@ -24,6 +24,7 @@ export class HistogramCard extends LitElement {
   @state() private samples: Record<string, number[]> = {};
   @state() private loading = false;
   @state() private historyError = '';
+  @state() private historyDiagnostic = '';
 
   private refreshTimer?: number;
   private requestId = 0;
@@ -73,6 +74,7 @@ export class HistogramCard extends LitElement {
       this.samples = {};
       this.loading = false;
       this.historyError = '';
+      this.historyDiagnostic = '';
       return;
     }
 
@@ -80,6 +82,7 @@ export class HistogramCard extends LitElement {
     const start = new Date(end.getTime() - Math.max(0.01, this.config.period_days ?? 10) * 86400000);
     this.loading = true;
     this.historyError = '';
+    this.historyDiagnostic = '';
     try {
       const history = await this.hass.callWS<HistoryState[][] | HistoryState[] | Record<string, HistoryState[]>>({
         type: 'history/history_during_period',
@@ -92,11 +95,24 @@ export class HistogramCard extends LitElement {
       });
       if (requestId !== this.requestId) return;
       const values: Record<string, number[]> = {};
+      const diagnostics: string[] = [];
+      const responseShape = Array.isArray(history)
+        ? `array with ${history.length} entries`
+        : `object keys: ${Object.keys(history).slice(0, 8).join(', ') || '(none)'}`;
       entities.forEach((entity, index) => {
         const entityHistory = this.getEntityHistory(history, entity, index);
         values[entity] = entityHistory.map((entry) => Number(entry.s ?? entry.state)).filter(Number.isFinite);
+        const firstEntry = entityHistory[0];
+        const fields =
+          firstEntry && typeof firstEntry === 'object' && !Array.isArray(firstEntry)
+            ? Object.keys(firstEntry).slice(0, 8).join(', ')
+            : '';
+        diagnostics.push(
+          `${entity}: ${entityHistory.length} records, ${values[entity].length} numeric; ${fields ? `fields: ${fields}` : responseShape}`,
+        );
       });
       this.samples = values;
+      this.historyDiagnostic = diagnostics.join(' | ');
     } catch (error) {
       if (requestId !== this.requestId) return;
       this.historyError = error instanceof Error ? error.message : 'Unable to load entity history.';
@@ -233,7 +249,14 @@ export class HistogramCard extends LitElement {
                     `
                   : ''}
               `
-            : html`<div class="message">No numeric history found for this time period.</div>`}
+            : html`
+                <div class="message">
+                  ${Object.values(this.samples).some((values) => values.length > 0)
+                    ? 'No history values fall within the configured bin limits.'
+                    : 'No numeric history found for this time period.'}
+                </div>
+                <div class="message">${this.historyDiagnostic}</div>
+              `}
           <div class="period">Last ${this.formatNumber(this.config.period_days ?? 10)} days</div>
         </div>
       </ha-card>
