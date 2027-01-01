@@ -25,6 +25,11 @@ export interface HistoryState {
   lu?: string | number;
 }
 
+export interface HistoryStreamMessage {
+  states: Record<string, HistoryState[]>;
+  start_time?: number;
+}
+
 export interface HistoryPoint {
   timestamp: number;
   value: number;
@@ -36,5 +41,3 @@ export interface HistoryChartSeries {
   color: string;
   points: HistoryPoint[];
 }
-
-export type HistoryResponse = HistoryState[][] | HistoryState[] | Record<string, HistoryState[]>;
