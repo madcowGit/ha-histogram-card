@@ -48,10 +48,11 @@ export class HistogramCard extends LitElement {
   @state() private _loading = false;
   @state() private _error?: string;
   private _lastFetch = 0;
+  private _configSignature = '';
 
   public setConfig(config: HistogramCardConfig): void {
     if (!config) throw new Error('Invalid configuration');
-    this._config = {
+    const nextConfig: HistogramCardConfig = {
       ...config,
       y_axis_mode: config.y_axis_mode ?? 'count',
       time_period_days: config.time_period_days ?? DEFAULT_TIME_PERIOD_DAYS,
@@ -61,7 +62,12 @@ export class HistogramCard extends LitElement {
       data_label_position: config.data_label_position ?? 'top',
       series: config.series ?? [],
     };
-    this._lastFetch = 0;
+    const nextSig = JSON.stringify(nextConfig);
+    this._config = nextConfig;
+    if (nextSig !== this._configSignature) {
+      this._configSignature = nextSig;
+      this._lastFetch = 0;
+    }
   }
 
   public getCardSize(): number {
@@ -71,11 +77,10 @@ export class HistogramCard extends LitElement {
   protected updated(changedProps: PropertyValues): void {
     super.updated(changedProps);
     if (!this.hass || !this._config) return;
+    const hasEntity = this._config.series.some((s) => Boolean(s.entity));
+    if (!hasEntity) return;
     const now = Date.now();
-    if (
-      !this._loading &&
-      (changedProps.has('_config') || now - this._lastFetch > 60000)
-    ) {
+    if (!this._loading && (this._lastFetch === 0 || now - this._lastFetch > 60000)) {
       this._fetchData();
     }
   }

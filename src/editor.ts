@@ -71,10 +71,6 @@ export class HistogramCardEditor extends LitElement implements LovelaceCardEdito
       return html``;
     }
 
-    const sensorEntities = Object.keys(this.hass.states)
-      .filter((e) => e.startsWith('sensor.') || e.startsWith('input_number.'))
-      .sort();
-
     return html`
       <div class="editor-container">
         <div class="section-title">General</div>
@@ -181,13 +177,12 @@ export class HistogramCardEditor extends LitElement implements LovelaceCardEdito
               <div class="grid">
                 <label>
                   Entity
-                  <select
+                  <input
+                    type="text"
+                    placeholder="sensor.temperature"
                     .value=${s.entity || ''}
-                    @change=${(e: Event) => this._updateSeries(idx, { entity: (e.target as HTMLSelectElement).value })}
-                  >
-                    <option value="">-- Select sensor --</option>
-                    ${sensorEntities.map((ent) => html`<option value=${ent}>${ent}</option>`)}
-                  </select>
+                    @change=${(e: Event) => this._updateSeries(idx, { entity: (e.target as HTMLInputElement).value.trim() })}
+                  />
                 </label>
                 <label>
                   Custom Name
