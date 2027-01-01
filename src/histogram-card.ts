@@ -84,14 +84,14 @@ export class HistogramCard extends LitElement {
     this.historyError = '';
     this.historyDiagnostic = '';
     try {
+      const query = new URLSearchParams({
+        end_time: end.toISOString(),
+        filter_entity_id: entities.join(','),
+        no_attributes: '1',
+      });
       const history = await this.hass.callApi<HistoryState[][]>(
         'GET',
-        `/history/period/${encodeURIComponent(start.toISOString())}`,
-        {
-          end_time: end.toISOString(),
-          filter_entity_id: entities.join(','),
-          no_attributes: true,
-        },
+        `history/period/${encodeURIComponent(start.toISOString())}?${query}`,
       );
       if (requestId !== this.requestId) return;
       const values: Record<string, number[]> = {};
