@@ -1,18 +1,24 @@
 import { LitElement, css, html, PropertyValues, TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { HomeAssistant, LovelaceCardEditor } from 'custom-card-helpers';
-import { ChartSeries, HistogramBin, HistogramCardConfig, HistogramSeriesConfig, HistoryState } from './types';
+import { HistoryCardConfig, HistoryChartSeries, HistoryPoint, HistoryResponse, HistoryState } from './types';
 
-const DEFAULT_COLORS = ['#03a9f4', '#ff9800', '#4caf50', '#e91e63', '#9c27b0', '#00bcd4'];
+const COLORS = ['#03a9f4', '#ff9800', '#4caf50', '#e91e63', '#9c27b0', '#00bcd4'];
 const SVG_WIDTH = 800;
 const SVG_HEIGHT = 360;
-const PLOT = { left: 64, right: 20, top: 24, bottom: 56 };
+const PLOT = { left: 64, right: 20, top: 24, bottom: 58 };
+const REQUEST_TIMEOUT_MS = 30_000;
+
+interface HistoryRange {
+  start: number;
+  end: number;
+}
 
 @customElement('histogram-card')
 export class HistogramCard extends LitElement {
   public static async getConfigElement(): Promise<LovelaceCardEditor> {
     await import('./editor');
-    return document.createElement('histogram-card-editor');
+    return document.createElement('histogram-card-editor') as LovelaceCardEditor;
   }
 
   public static getStubConfig(): Record<string, unknown> {
@@ -20,29 +26,22 @@ export class HistogramCard extends LitElement {
   }
 
   @property({ attribute: false }) public hass!: HomeAssistant;
-  @state() private config?: HistogramCardConfig;
-  @state() private samples: Record<string, number[]> = {};
+  @state() private config?: HistoryCardConfig;
+  @state() private samples: Record<string, HistoryPoint[]> = {};
+  @state() private historyRange?: HistoryRange;
   @state() private loading = false;
   @state() private historyError = '';
-  @state() private historyDiagnostic = '';
-  @state() private historyData = '';
-  @state() private historyStatus = 'Waiting for card setup.';
 
   private refreshTimer?: number;
   private requestId = 0;
   private historyKey = '';
 
-  public setConfig(config: HistogramCardConfig): void {
-    if (!config) throw new Error('Invalid histogram card configuration.');
+  public setConfig(config: HistoryCardConfig): void {
+    if (!config) throw new Error('Invalid time-history card configuration.');
     this.config = {
       ...config,
       series: config.series ?? [],
-      period_days: config.period_days ?? 10,
-      y_axis: config.y_axis ?? 'count',
-      bar_width: config.bar_width ?? 100,
-      gap_width: config.gap_width ?? 2,
-      show_data_labels: config.show_data_labels ?? false,
-      label_position: config.label_position ?? 'top',
+      period_days: config.period_days ?? 1,
     };
   }
 
@@ -74,190 +73,260 @@ export class HistogramCard extends LitElement {
 
   private async loadHistory(force = false): Promise<void> {
     if (!this.hass || !this.config) return;
+
     const entities = [...new Set(this.config.series.map((series) => series.entity).filter(Boolean))];
-    const key = `${entities.join(',')}|${this.config.period_days ?? 10}`;
-    if (!force && key === this.historyKey) {
-      if (!this.historyData && !this.loading) {
-        this.historyStatus = 'Request skipped: history configuration unchanged.';
-      }
-      return;
-    }
+    const periodDays = Math.max(0.01, this.config.period_days ?? 1);
+    const key = `${entities.join(',')}|${periodDays}`;
+    if (!force && key === this.historyKey) return;
     this.historyKey = key;
-    const requestId = ++this.requestId;
+
     if (entities.length === 0) {
       this.samples = {};
-      this.loading = false;
       this.historyError = '';
-      this.historyDiagnostic = '';
-      this.historyData = '';
-      this.historyStatus = 'No entities configured.';
+      this.loading = false;
       return;
     }
 
     const end = new Date();
-    const start = new Date(end.getTime() - Math.max(0.01, this.config.period_days ?? 10) * 86400000);
+    const start = new Date(end.getTime() - periodDays * 86400000);
+    const request = {
+      type: 'history/history_during_period',
+      start_time: start.toISOString(),
+      end_time: end.toISOString(),
+      entity_ids: entities,
+      include_start_time_state: true,
+      minimal_response: true,
+      no_attributes: true,
+    };
+    const requestId = ++this.requestId;
+    let stage = 'prepare request';
+    let retrievedData: unknown;
+    let timeoutId: number | undefined;
+
+    this.historyRange = { start: start.getTime(), end: end.getTime() };
+    this.samples = {};
     this.loading = true;
     this.historyError = '';
-    this.historyDiagnostic = '';
-    this.historyData = '';
-    this.historyStatus = 'Requesting history over WebSocket.';
+
     try {
-      const history = await this.hass.callWS<HistoryState[][] | HistoryState[] | Record<string, HistoryState[]>>({
-        type: 'history/history_during_period',
-        start_time: start.toISOString(),
-        end_time: end.toISOString(),
-        entity_ids: entities,
-        include_start_time_state: true,
-        minimal_response: true,
-        no_attributes: true,
-      });
-      if (requestId !== this.requestId) return;
-      this.historyData = JSON.stringify(history, null, 2);
-      this.historyStatus = `WebSocket response received (${
-        Array.isArray(history) ? history.length : Object.keys(history).length
-      } groups).`;
-      const values: Record<string, number[]> = {};
-      const diagnostics: string[] = [];
-      const historyByEntity: Record<string, HistoryState[]> = {};
-      if (Array.isArray(history)) {
-        const records = history.flatMap((entry) => (Array.isArray(entry) ? entry : [entry]));
-        records.forEach((entry) => {
-          const entity = entry.entity_id ?? (entities.length === 1 ? entities[0] : undefined);
-          if (entity) (historyByEntity[entity] ??= []).push(entry);
-        });
-      } else {
-        entities.forEach((entity) => {
-          historyByEntity[entity] = history[entity] ?? [];
-        });
-      }
-      entities.forEach((entity) => {
-        const entityHistory = historyByEntity[entity] ?? [];
-        values[entity] = entityHistory
-          .map((entry) => this.parseNumericState(entry.s ?? entry.state))
-          .filter(Number.isFinite);
-        const firstEntry = entityHistory[0];
-        const fields =
-          firstEntry && typeof firstEntry === 'object' && !Array.isArray(firstEntry)
-            ? Object.keys(firstEntry).slice(0, 8).join(', ')
-            : '';
-        diagnostics.push(
-          `${entity}: ${entityHistory.length} records, ${values[entity].length} numeric; ${fields || `response groups: ${history.length}`}`,
+      stage = 'request history over WebSocket';
+      const timeout = new Promise<never>((_, reject) => {
+        timeoutId = window.setTimeout(
+          () => reject(new Error(`WebSocket history request timed out after ${REQUEST_TIMEOUT_MS / 1000} seconds.`)),
+          REQUEST_TIMEOUT_MS,
         );
       });
-      this.samples = values;
-      this.historyDiagnostic = diagnostics.join(' | ');
+      const history = await Promise.race([this.hass.callWS<HistoryResponse>(request), timeout]);
+      if (requestId !== this.requestId) return;
+      retrievedData = history;
+
+      stage = 'normalize history response';
+      const samples = this.normalizeHistory(history, entities, start.getTime(), end.getTime());
+      this.samples = samples;
+
+      const pointCount = Object.values(samples).reduce((total, points) => total + points.length, 0);
+      if (pointCount === 0) {
+        stage = 'validate normalized history';
+        console.warn('[histogram-card] History response contained no timestamped numeric points.', {
+          stage,
+          request,
+          retrievedData,
+        });
+      }
     } catch (error) {
       if (requestId !== this.requestId) return;
-      this.historyError = error instanceof Error ? error.message : 'Unable to load entity history.';
-      this.historyStatus = `Request failed: ${this.historyError}`;
+      const message = this.errorMessage(error);
+      this.historyError = `${stage}: ${message}`;
+      console.error('[histogram-card] Time-history pipeline failed.', {
+        stage,
+        request,
+        retrievedData,
+        error,
+      });
     } finally {
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
       if (requestId === this.requestId) this.loading = false;
+    }
+  }
+
+  private normalizeHistory(
+    history: HistoryResponse,
+    entities: string[],
+    startTime: number,
+    endTime: number,
+  ): Record<string, HistoryPoint[]> {
+    const statesByEntity: Record<string, HistoryState[]> = {};
+    const addStates = (entity: string, states: HistoryState[]): void => {
+      statesByEntity[entity] = states;
+    };
+
+    if (!Array.isArray(history)) {
+      entities.forEach((entity) => addStates(entity, history[entity] ?? []));
+    } else if (history.length > 0 && Array.isArray(history[0])) {
+      (history as HistoryState[][]).forEach((states, index) => {
+        const entity = states.find((entry) => entry.entity_id)?.entity_id ?? entities[index];
+        if (entity) addStates(entity, states);
+      });
+    } else {
+      (history as HistoryState[]).forEach((entry) => {
+        const entity = entry.entity_id ?? (entities.length === 1 ? entities[0] : undefined);
+        if (entity) (statesByEntity[entity] ??= []).push(entry);
+      });
+    }
+
+    return Object.fromEntries(
+      entities.map((entity) => {
+        const points = (statesByEntity[entity] ?? [])
+          .map((entry) => {
+            const value = this.parseNumericState(entry.s ?? entry.state);
+            const timestamp = this.parseTimestamp(entry.lu ?? entry.last_updated ?? entry.lc ?? entry.last_changed);
+            if (!Number.isFinite(value) || timestamp === undefined || timestamp > endTime) return undefined;
+            return { timestamp: Math.max(startTime, timestamp), value };
+          })
+          .filter((point): point is HistoryPoint => point !== undefined)
+          .sort((a, b) => a.timestamp - b.timestamp);
+        return [entity, points];
+      }),
+    );
+  }
+
+  private parseNumericState(raw: string | number | undefined): number {
+    if (typeof raw === 'number') return raw;
+    if (typeof raw !== 'string' || raw.trim() === '') return Number.NaN;
+
+    const value = raw.trim();
+    const dotIndex = value.lastIndexOf('.');
+    const commaIndex = value.lastIndexOf(',');
+    let normalized = value;
+
+    if (dotIndex >= 0 && commaIndex >= 0) {
+      normalized = commaIndex > dotIndex ? value.replace(/\./g, '').replace(',', '.') : value.replace(/,/g, '');
+    } else if (commaIndex >= 0) {
+      normalized = value.replace(',', '.');
+    }
+
+    return Number(normalized);
+  }
+
+  private parseTimestamp(raw: string | number | undefined): number | undefined {
+    if (typeof raw === 'number') return raw < 1_000_000_000_000 ? raw * 1000 : raw;
+    if (typeof raw !== 'string' || raw.trim() === '') return undefined;
+
+    const numeric = Number(raw);
+    if (Number.isFinite(numeric)) return numeric < 1_000_000_000_000 ? numeric * 1000 : numeric;
+
+    const timestamp = Date.parse(raw);
+    return Number.isFinite(timestamp) ? timestamp : undefined;
+  }
+
+  private errorMessage(error: unknown): string {
+    if (error instanceof Error) return `${error.name}: ${error.message}`;
+    if (typeof error === 'string') return error;
+    try {
+      return JSON.stringify(error) ?? String(error);
+    } catch {
+      return String(error);
     }
   }
 
   protected render(): TemplateResult {
     if (!this.config) return html``;
     if (!this.hass) return html`<ha-card><div class="message">Waiting for Home Assistant…</div></ha-card>`;
+
     const configuredSeries = this.config.series.filter((series) => series.entity);
     if (configuredSeries.length === 0) {
-      return html`<ha-card><div class="message">Select at least one sensor in the card editor.</div></ha-card>`;
+      return html`<ha-card><div class="message">Select at least one sensor.</div></ha-card>`;
     }
     const missingEntity = configuredSeries.find((series) => !this.hass.states[series.entity]);
     if (missingEntity) {
       return html`<ha-card><div class="message error">Entity not found: ${missingEntity.entity}</div></ha-card>`;
     }
     if (this.historyError) {
-      return html`<ha-card><div class="message error">Could not load history: ${this.historyError}</div></ha-card>`;
+      return html`<ha-card><div class="message error">History error: ${this.historyError}</div></ha-card>`;
     }
 
-    const chart = this.buildChart(configuredSeries);
-    const title = this.config.title || 'Histogram';
-    const entityNames = configuredSeries.map(
-      (series) => series.name || this.hass.states[series.entity]?.attributes.friendly_name || series.entity,
-    );
-    const xLabel = this.config.x_axis_label || entityNames.join(', ');
-    const yLabel = this.config.y_axis_label || (this.config.y_axis === 'percentage' ? 'Percentage' : 'Count');
-    const maxValue = Math.max(1, ...chart.series.flatMap((series) => series.bins.map((bin) => bin.value)));
+    const series: HistoryChartSeries[] = configuredSeries.map((config, index) => ({
+      entity: config.entity,
+      label: config.name || this.hass.states[config.entity]?.attributes.friendly_name || config.entity,
+      color: config.color || COLORS[index % COLORS.length],
+      points: this.samples[config.entity] ?? [],
+    }));
+    const points = series.flatMap((entry) => entry.points);
+    const title = this.config.title || 'Sensor history';
+    const xLabel = this.config.x_axis_label || 'Time';
+    const defaultYLabel =
+      this.hass.states[configuredSeries[0].entity]?.attributes.unit_of_measurement ?? configuredSeries[0].entity;
+    const yLabel = this.config.y_axis_label || String(defaultYLabel);
     const plotWidth = SVG_WIDTH - PLOT.left - PLOT.right;
     const plotHeight = SVG_HEIGHT - PLOT.top - PLOT.bottom;
-    const domainMin = chart.min;
-    const domainSpan = chart.max - chart.min || 1;
-    const historyData =
-      this.historyData || (this.loading ? 'Waiting for history response…' : 'No history response captured.');
-    const valueToY = (value: number): number => PLOT.top + plotHeight * (1 - value / maxValue);
-    const xToCoord = (value: number): number => PLOT.left + ((value - domainMin) / domainSpan) * plotWidth;
-    const barWidthPercent = Math.min(100, Math.max(1, this.config.bar_width ?? 100)) / 100;
-    const gapWidth = Math.max(0, Math.min(40, this.config.gap_width ?? 2));
-    const labelPosition = this.config.label_position ?? 'top';
+    const range = this.getTimeRange(points);
+    const { valueMin, valueMax } = points.reduce(
+      (extent, point) => ({
+        valueMin: Math.min(extent.valueMin, point.value),
+        valueMax: Math.max(extent.valueMax, point.value),
+      }),
+      { valueMin: Number.POSITIVE_INFINITY, valueMax: Number.NEGATIVE_INFINITY },
+    );
+    const minValue = Number.isFinite(valueMin) ? valueMin : 0;
+    const maxValue = Number.isFinite(valueMax) ? valueMax : 1;
+    const valuePadding = maxValue === minValue ? Math.abs(minValue) * 0.05 || 1 : (maxValue - minValue) * 0.05;
+    const yMin = minValue - valuePadding;
+    const yMax = maxValue + valuePadding;
+    const xToCoord = (timestamp: number): number =>
+      PLOT.left + ((timestamp - range.start) / (range.end - range.start || 1)) * plotWidth;
+    const yToCoord = (value: number): number => PLOT.top + ((yMax - value) / (yMax - yMin || 1)) * plotHeight;
+    const yTicks = Array.from({ length: 5 }, (_, index) => yMin + ((yMax - yMin) * index) / 4);
+    const xTicks = Array.from({ length: 5 }, (_, index) => range.start + ((range.end - range.start) * index) / 4);
+    const dateOptions: Intl.DateTimeFormatOptions =
+      (this.config.period_days ?? 1) > 1
+        ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+        : { hour: '2-digit', minute: '2-digit' };
 
     return html`
       <ha-card .header=${title}>
         <div class="chart-wrap">
-          ${this.loading ? html`<div class="loading">Updating history…</div>` : ''}
-          ${chart.hasData
+          ${this.loading ? html`<div class="loading">Loading history…</div>` : ''}
+          ${points.length > 0
             ? html`
                 <svg viewBox="0 0 ${SVG_WIDTH} ${SVG_HEIGHT}" role="img" aria-label="${title}: ${xLabel}">
-                  ${[0, 0.25, 0.5, 0.75, 1].map((fraction) => {
-                    const value = maxValue * fraction;
-                    const y = valueToY(value);
+                  ${yTicks.map((tick) => {
+                    const y = yToCoord(tick);
                     return html`
                       <line class="grid" x1=${PLOT.left} x2=${SVG_WIDTH - PLOT.right} y1=${y} y2=${y}></line>
                       <text class="tick" x=${PLOT.left - 8} y=${y + 4} text-anchor="end">
-                        ${this.formatNumber(value)}
+                        ${this.formatNumber(tick)}
                       </text>
                     `;
                   })}
-                  ${chart.series.map((series) =>
-                    series.bins.map((bin) => {
-                      const fullWidth = Math.max(1, xToCoord(bin.end) - xToCoord(bin.start));
-                      const width = Math.max(1, fullWidth * barWidthPercent - gapWidth);
-                      const x = xToCoord(bin.start) + (fullWidth - width) / 2;
-                      const height = Math.max(0, PLOT.top + plotHeight - valueToY(bin.value));
-                      const y = PLOT.top + plotHeight - height;
-                      const labelY =
-                        labelPosition === 'top'
-                          ? Math.max(PLOT.top + 10, y - 4)
-                          : labelPosition === 'middle'
-                            ? y + height / 2 + 4
-                            : y + height - 4;
-                      return html`
-                        <rect class="bar" x=${x} y=${y} width=${width} height=${height} fill=${series.color}>
-                          <title>${series.label}: ${bin.label}, ${this.formatNumber(bin.value)}</title>
-                        </rect>
-                        ${this.config?.show_data_labels && bin.count > 0
-                          ? html`
-                              <text
-                                class="data-label ${labelPosition}"
-                                x=${x + width / 2}
-                                y=${labelY}
-                                text-anchor="middle"
-                              >
-                                ${this.formatNumber(bin.value)}
-                              </text>
-                            `
-                          : ''}
-                      `;
-                    }),
-                  )}
+                  ${xTicks.map((tick) => {
+                    const x = xToCoord(tick);
+                    return html`
+                      <line class="grid vertical" x1=${x} x2=${x} y1=${PLOT.top} y2=${SVG_HEIGHT - PLOT.bottom}></line>
+                      <text class="tick" x=${x} y=${SVG_HEIGHT - PLOT.bottom + 18} text-anchor="middle">
+                        ${new Date(tick).toLocaleString(this.hass.language || undefined, dateOptions)}
+                      </text>
+                    `;
+                  })}
+                  ${series.map((entry) => {
+                    const path = entry.points
+                      .map(
+                        (point, index) =>
+                          `${index === 0 ? 'M' : 'L'} ${xToCoord(point.timestamp)} ${yToCoord(point.value)}`,
+                      )
+                      .join(' ');
+                    return html`
+                      <path class="series-line" d=${path} stroke=${entry.color}>
+                        <title>${entry.label}</title>
+                      </path>
+                    `;
+                  })}
                   <line
                     class="axis"
                     x1=${PLOT.left}
                     x2=${SVG_WIDTH - PLOT.right}
-                    y1=${PLOT.top + plotHeight}
-                    y2=${PLOT.top + plotHeight}
+                    y1=${SVG_HEIGHT - PLOT.bottom}
+                    y2=${SVG_HEIGHT - PLOT.bottom}
                   ></line>
-                  ${chart.ticks.map(
-                    (tick) => html`
-                      <text
-                        class="tick x-tick"
-                        x=${xToCoord(tick)}
-                        y=${SVG_HEIGHT - PLOT.bottom + 18}
-                        text-anchor="middle"
-                      >
-                        ${this.formatNumber(tick)}
-                      </text>
-                    `,
-                  )}
                   <text class="axis-label" x=${PLOT.left + plotWidth / 2} y=${SVG_HEIGHT - 8} text-anchor="middle">
                     ${xLabel}
                   </text>
@@ -268,142 +337,46 @@ export class HistogramCard extends LitElement {
                     text-anchor="middle"
                     transform="rotate(-90 16 ${PLOT.top + plotHeight / 2})"
                   >
-                    ${yLabel}${this.config.y_axis === 'percentage' ? ' (%)' : ''}
+                    ${yLabel}
                   </text>
                 </svg>
-                ${chart.series.length > 1
-                  ? html`
-                      <div class="legend">
-                        ${chart.series.map(
-                          (series) => html`
-                            <span class="legend-item">
-                              <span class="swatch" style="background:${series.color}"></span>${series.label}
-                            </span>
-                          `,
-                        )}
-                      </div>
-                    `
-                  : ''}
+                <div class="legend">
+                  ${series.map(
+                    (entry) => html`
+                      <span class="legend-item">
+                        <span class="swatch" style="background:${entry.color}"></span>${entry.label}
+                      </span>
+                    `,
+                  )}
+                </div>
               `
             : html`
                 <div class="message">
-                  ${Object.values(this.samples).some((values) => values.length > 0)
-                    ? 'No history values fall within the configured bin limits.'
-                    : 'No numeric history found for this time period.'}
+                  ${this.loading
+                    ? 'Waiting for timestamped numeric history…'
+                    : 'No timestamped numeric history was returned. Check the browser console for the history response and processing stage.'}
                 </div>
-                <div class="message">${this.historyDiagnostic}</div>
               `}
-          <div class="message">Raw history response (debug)</div>
-          <div class="message">${this.historyStatus}</div>
-          <pre class="history-data">${historyData}</pre>
-          <div class="period">Last ${this.formatNumber(this.config.period_days ?? 10)} days</div>
+          <div class="period">Last ${this.formatNumber(this.config.period_days ?? 1)} days</div>
         </div>
       </ha-card>
     `;
   }
 
-  private buildChart(seriesConfigs: HistogramSeriesConfig[]): {
-    series: ChartSeries[];
-    min: number;
-    max: number;
-    ticks: number[];
-    hasData: boolean;
-  } {
-    const series = seriesConfigs.map((config, index) => {
-      const values = this.samples[config.entity] ?? [];
-      const limits = this.getBinLimits(values, config);
-      const counts = limits.slice(0, -1).map((low, binIndex) => {
-        const high = limits[binIndex + 1];
-        return values.filter((value) =>
-          binIndex === limits.length - 2 ? value >= low && value <= high : value >= low && value < high,
-        ).length;
-      });
-      const total = counts.reduce((sum, count) => sum + count, 0);
-      const bins: HistogramBin[] = counts.map((count, binIndex) => ({
-        start: limits[binIndex],
-        end: limits[binIndex + 1],
-        count,
-        value: this.config?.y_axis === 'percentage' && total > 0 ? (count / total) * 100 : count,
-        label: `${this.formatNumber(limits[binIndex])}–${this.formatNumber(limits[binIndex + 1])}`,
-      }));
-      return {
-        label: config.name || this.hass.states[config.entity]?.attributes.friendly_name || config.entity,
-        color: config.color || DEFAULT_COLORS[index % DEFAULT_COLORS.length],
-        bins,
-      };
-    });
-
-    const allLimits = series.flatMap((entry) => entry.bins.flatMap((bin) => [bin.start, bin.end]));
-    const { min, max } = allLimits.reduce(
-      (extent, value) => ({ min: Math.min(extent.min, value), max: Math.max(extent.max, value) }),
-      { min: Number.POSITIVE_INFINITY, max: Number.NEGATIVE_INFINITY },
-    );
-    const domainMin = Number.isFinite(min) ? min : 0;
-    const domainMax = Number.isFinite(max) ? max : 1;
-    const ticks = Array.from({ length: 5 }, (_, index) => domainMin + ((domainMax - domainMin) * index) / 4);
+  private getTimeRange(points: HistoryPoint[]): HistoryRange {
+    if (this.historyRange) return this.historyRange;
+    if (points.length === 0) {
+      const now = Date.now();
+      return { start: now - 86400000, end: now };
+    }
     return {
-      series,
-      min: domainMin,
-      max: domainMax,
-      ticks,
-      hasData: series.some((entry) => entry.bins.some((bin) => bin.count > 0)),
+      start: points[0].timestamp,
+      end: points[points.length - 1].timestamp,
     };
-  }
-
-  private getBinLimits(values: number[], config: HistogramSeriesConfig): number[] {
-    const mode = config.bin_mode ?? 'count';
-    if (mode === 'custom') {
-      const limits = config.bin_limits ?? [];
-      if (
-        limits.length >= 2 &&
-        limits.every(Number.isFinite) &&
-        limits.every((value, i) => i === 0 || value > limits[i - 1])
-      ) {
-        return limits;
-      }
-    }
-
-    if (values.length === 0) return [0, 1];
-    const { min, max } = values.reduce(
-      (extent, value) => ({ min: Math.min(extent.min, value), max: Math.max(extent.max, value) }),
-      { min: Number.POSITIVE_INFINITY, max: Number.NEGATIVE_INFINITY },
-    );
-    if (mode === 'size' && Number.isFinite(config.bin_size) && (config.bin_size ?? 0) > 0) {
-      const size = config.bin_size!;
-      const first = Math.floor(min / size) * size;
-      const count = Math.min(100, Math.max(1, Math.ceil((max - first) / size)));
-      return Array.from({ length: count + 1 }, (_, index) => first + index * size);
-    }
-
-    const count = Math.min(100, Math.max(1, Math.floor(config.bin_count ?? 10)));
-    const spread = max - min || Math.abs(min) * 0.1 || 1;
-    const low = max === min ? min - spread / 2 : min;
-    const high = max === min ? max + spread / 2 : max;
-    return Array.from({ length: count + 1 }, (_, index) => low + ((high - low) * index) / count);
   }
 
   private formatNumber(value: number): string {
     return Number(value.toPrecision(4)).toLocaleString('en-GB');
-  }
-
-  private parseNumericState(raw: string | number | undefined): number {
-    if (typeof raw === 'number') return raw;
-    if (typeof raw !== 'string') return Number.NaN;
-
-    const trimmed = raw.trim();
-    if (trimmed === '') return Number.NaN;
-
-    const dotIndex = trimmed.lastIndexOf('.');
-    const commaIndex = trimmed.lastIndexOf(',');
-    let normalized = trimmed;
-
-    if (dotIndex >= 0 && commaIndex >= 0) {
-      normalized = commaIndex > dotIndex ? trimmed.replace(/\./g, '').replace(',', '.') : trimmed.replace(/,/g, '');
-    } else if (commaIndex >= 0) {
-      normalized = trimmed.replace(',', '.');
-    }
-
-    return Number(normalized);
   }
 
   static styles = css`
@@ -425,6 +398,9 @@ export class HistogramCard extends LitElement {
       stroke-opacity: 0.35;
       stroke-dasharray: 3 4;
     }
+    .vertical {
+      stroke-dasharray: 2 6;
+    }
     .axis {
       stroke: var(--primary-text-color);
       stroke-opacity: 0.65;
@@ -437,22 +413,11 @@ export class HistogramCard extends LitElement {
       fill: var(--primary-text-color);
       font: 12px sans-serif;
     }
-    .bar {
-      fill-opacity: 0.72;
-      stroke: var(--card-background-color, white);
-      stroke-width: 0.5;
-    }
-    .data-label {
-      fill: var(--primary-text-color);
-      font: 10px sans-serif;
-      paint-order: stroke;
-      stroke: var(--card-background-color);
-      stroke-width: 2px;
+    .series-line {
+      fill: none;
+      stroke-width: 2;
+      stroke-linecap: round;
       stroke-linejoin: round;
-    }
-    .data-label.middle,
-    .data-label.bottom {
-      fill: var(--text-primary-color, white);
     }
     .legend {
       display: flex;
@@ -470,7 +435,7 @@ export class HistogramCard extends LitElement {
     .swatch {
       display: inline-block;
       width: 12px;
-      height: 12px;
+      height: 3px;
       border-radius: 2px;
     }
     .period {
@@ -478,17 +443,6 @@ export class HistogramCard extends LitElement {
       font-size: 11px;
       text-align: right;
       padding: 0 8px 4px;
-    }
-    .history-data {
-      max-height: 320px;
-      overflow: auto;
-      margin: 8px;
-      padding: 8px;
-      color: var(--secondary-text-color);
-      background: var(--secondary-background-color);
-      font-size: 10px;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
     }
     .message {
       color: var(--secondary-text-color);
@@ -522,6 +476,6 @@ const customWindow = window as unknown as WindowWithCustomCards;
 customWindow.customCards = customWindow.customCards || [];
 customWindow.customCards.push({
   type: 'histogram-card',
-  name: 'Histogram Card',
-  description: 'Plot sensor history as one or more configurable histograms.',
+  name: 'Time History Card',
+  description: 'Plot numeric sensor history over time.',
 });

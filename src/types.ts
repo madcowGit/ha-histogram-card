@@ -1,29 +1,18 @@
 import { LovelaceCardConfig } from 'custom-card-helpers';
 
-export type BinMode = 'count' | 'size' | 'custom';
-
-export interface HistogramSeriesConfig {
+export interface HistorySeriesConfig {
   entity: string;
   name?: string;
   color?: string;
-  bin_mode?: BinMode;
-  bin_count?: number;
-  bin_size?: number;
-  bin_limits?: number[];
 }
 
-export interface HistogramCardConfig extends LovelaceCardConfig {
+export interface HistoryCardConfig extends LovelaceCardConfig {
   type: string;
   title?: string;
-  series: HistogramSeriesConfig[];
+  series: HistorySeriesConfig[];
   period_days?: number;
-  y_axis?: 'count' | 'percentage';
   x_axis_label?: string;
   y_axis_label?: string;
-  bar_width?: number;
-  gap_width?: number;
-  show_data_labels?: boolean;
-  label_position?: 'top' | 'middle' | 'bottom';
 }
 
 export interface HistoryState {
@@ -36,16 +25,16 @@ export interface HistoryState {
   lu?: string | number;
 }
 
-export interface HistogramBin {
-  start: number;
-  end: number;
-  count: number;
+export interface HistoryPoint {
+  timestamp: number;
   value: number;
-  label: string;
 }
 
-export interface ChartSeries {
+export interface HistoryChartSeries {
+  entity: string;
   label: string;
   color: string;
-  bins: HistogramBin[];
+  points: HistoryPoint[];
 }
+
+export type HistoryResponse = HistoryState[][] | HistoryState[] | Record<string, HistoryState[]>;
