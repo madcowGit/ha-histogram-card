@@ -84,23 +84,25 @@ export class HistogramCard extends LitElement {
     this.historyError = '';
     this.historyDiagnostic = '';
     try {
-      const history = await this.hass.callWS<HistoryState[][] | HistoryState[] | Record<string, HistoryState[]>>({
-        type: 'history/history_during_period',
-        start_time: start.toISOString(),
-        end_time: end.toISOString(),
-        entity_ids: entities,
-        include_start_time_state: true,
-        minimal_response: true,
-        no_attributes: true,
-      });
+      const history = await this.hass.callApi<HistoryState[][]>(
+        'GET',
+        `/history/period/${encodeURIComponent(start.toISOString())}`,
+        {
+          end_time: end.toISOString(),
+          filter_entity_id: entities.join(','),
+          no_attributes: true,
+        },
+      );
       if (requestId !== this.requestId) return;
       const values: Record<string, number[]> = {};
       const diagnostics: string[] = [];
-      const responseShape = Array.isArray(history)
-        ? `array with ${history.length} entries`
-        : `object keys: ${Object.keys(history).slice(0, 8).join(', ') || '(none)'}`;
-      entities.forEach((entity, index) => {
-        const entityHistory = this.getEntityHistory(history, entity, index);
+      const historyByEntity: Record<string, HistoryState[]> = {};
+      history.forEach((entries) => {
+        const entity = entries.find((entry) => entry.entity_id)?.entity_id;
+        if (entity) historyByEntity[entity] = entries;
+      });
+      entities.forEach((entity) => {
+        const entityHistory = historyByEntity[entity] ?? [];
         values[entity] = entityHistory.map((entry) => Number(entry.s ?? entry.state)).filter(Number.isFinite);
         const firstEntry = entityHistory[0];
         const fields =
@@ -108,7 +110,7 @@ export class HistogramCard extends LitElement {
             ? Object.keys(firstEntry).slice(0, 8).join(', ')
             : '';
         diagnostics.push(
-          `${entity}: ${entityHistory.length} records, ${values[entity].length} numeric; ${fields ? `fields: ${fields}` : responseShape}`,
+          `${entity}: ${entityHistory.length} records, ${values[entity].length} numeric; ${fields || `response groups: ${history.length}`}`,
         );
       });
       this.samples = values;
@@ -261,21 +263,6 @@ export class HistogramCard extends LitElement {
         </div>
       </ha-card>
     `;
-  }
-
-  private getEntityHistory(
-    history: HistoryState[][] | HistoryState[] | Record<string, HistoryState[]>,
-    entity: string,
-    index: number,
-  ): HistoryState[] {
-    if (!Array.isArray(history)) {
-      return history[entity] ?? [];
-    }
-
-    const positioned = history[index];
-    if (Array.isArray(positioned)) return positioned;
-
-    return (history as HistoryState[]).filter((entry) => entry.entity_id === entity);
   }
 
   private buildChart(seriesConfigs: HistogramSeriesConfig[]): {
