@@ -52,14 +52,14 @@ export class HistogramCard extends LitElement {
   public setConfig(config: HistogramCardConfig): void {
     if (!config) throw new Error('Invalid configuration');
     this._config = {
-      y_axis_mode: 'count',
-      time_period_days: DEFAULT_TIME_PERIOD_DAYS,
-      bar_width: 80,
-      gap_width: 4,
-      show_data_labels: true,
-      data_label_position: 'top',
-      series: [],
       ...config,
+      y_axis_mode: config.y_axis_mode ?? 'count',
+      time_period_days: config.time_period_days ?? DEFAULT_TIME_PERIOD_DAYS,
+      bar_width: config.bar_width ?? 80,
+      gap_width: config.gap_width ?? 4,
+      show_data_labels: config.show_data_labels ?? true,
+      data_label_position: config.data_label_position ?? 'top',
+      series: config.series ?? [],
     };
     this._lastFetch = 0;
   }
@@ -72,7 +72,10 @@ export class HistogramCard extends LitElement {
     super.updated(changedProps);
     if (!this.hass || !this._config) return;
     const now = Date.now();
-    if (changedProps.has('_config') || now - this._lastFetch > 60000) {
+    if (
+      !this._loading &&
+      (changedProps.has('_config') || now - this._lastFetch > 60000)
+    ) {
       this._fetchData();
     }
   }

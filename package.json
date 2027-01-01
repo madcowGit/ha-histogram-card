@@ -42,5 +42,6 @@
     "hacs",
     "custom-card",
     "histogram"
-  ]
+  ],
+  "type": "module"
 }

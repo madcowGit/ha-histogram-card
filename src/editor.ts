@@ -12,15 +12,22 @@ export class HistogramCardEditor extends LitElement implements LovelaceCardEdito
 
   public setConfig(config: HistogramCardConfig): void {
     this._config = {
-      y_axis_mode: 'count',
-      time_period_days: DEFAULT_TIME_PERIOD_DAYS,
-      bar_width: 80,
-      gap_width: 4,
-      show_data_labels: true,
-      data_label_position: 'top',
-      series: [],
       ...config,
+      y_axis_mode: config.y_axis_mode ?? 'count',
+      time_period_days: config.time_period_days ?? DEFAULT_TIME_PERIOD_DAYS,
+      bar_width: config.bar_width ?? 80,
+      gap_width: config.gap_width ?? 4,
+      show_data_labels: config.show_data_labels ?? true,
+      data_label_position: config.data_label_position ?? 'top',
+      series: config.series ?? [],
     };
+  }
+
+  protected shouldUpdate(changedProps: Map<string, any>): boolean {
+    if (changedProps.has('_config')) return true;
+    // Only re-render when hass is first set, not on every state tick
+    if (changedProps.has('hass') && !changedProps.get('hass')) return true;
+    return false;
   }
 
   private _updateConfig(changes: Partial<HistogramCardConfig>): void {
