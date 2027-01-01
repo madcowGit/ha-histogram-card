@@ -1,32 +1,33 @@
-name: 'Build'
+name: Build
 
 on:
   push:
     branches:
       - main
+      - master
   pull_request:
-    branches:
-      - main
 
 jobs:
   build:
-    name: Test build
+    name: Build & Typecheck
     runs-on: ubuntu-latest
-    env:
-      COREPACK_ENABLE_DOWNLOAD_PROMPT: 0
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: 20
 
       - name: Install dependencies
-        run: |
-          corepack enable
-          corepack prepare yarn@4.12.0 --activate
-          yarn install --immutable
+        run: npm install
 
-      - name: Build
-        run: yarn build
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build bundle
+        run: npm run build

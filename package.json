@@ -27,5 +27,20 @@
   "dependencies": {
     "custom-card-helpers": "^1.9.0",
     "lit": "^3.0.0"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/madcowGit/ha-histogram-card.git"
+  },
+  "homepage": "https://github.com/madcowGit/ha-histogram-card",
+  "bugs": {
+    "url": "https://github.com/madcowGit/ha-histogram-card/issues"
+  },
+  "keywords": [
+    "home-assistant",
+    "lovelace",
+    "hacs",
+    "custom-card",
+    "histogram"
+  ]
 }
