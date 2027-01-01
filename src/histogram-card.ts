@@ -86,6 +86,7 @@ export class HistogramCard extends LitElement {
         start_time: start.toISOString(),
         end_time: end.toISOString(),
         entity_ids: entities,
+        include_start_time_state: true,
         minimal_response: true,
         no_attributes: true,
       });
@@ -93,13 +94,7 @@ export class HistogramCard extends LitElement {
       const values: Record<string, number[]> = {};
       entities.forEach((entity, index) => {
         const entityHistory = this.getEntityHistory(history, entity, index);
-        values[entity] = entityHistory
-          .filter((entry) => {
-            const timestamp = this.getHistoryEntryTimestamp(entry);
-            return timestamp === undefined || timestamp >= start.getTime();
-          })
-          .map((entry) => Number(entry.s ?? entry.state))
-          .filter(Number.isFinite);
+        values[entity] = entityHistory.map((entry) => Number(entry.s ?? entry.state)).filter(Number.isFinite);
       });
       this.samples = values;
     } catch (error) {
@@ -258,23 +253,6 @@ export class HistogramCard extends LitElement {
     if (Array.isArray(positioned)) return positioned;
 
     return (history as HistoryState[]).filter((entry) => entry.entity_id === entity);
-  }
-
-  private getHistoryEntryTimestamp(entry: HistoryState): number | undefined {
-    const raw = entry.lc ?? entry.last_changed ?? entry.lu ?? entry.last_updated;
-    if (raw === undefined || raw === null || raw === '') return undefined;
-
-    if (typeof raw === 'number') {
-      return raw < 1000000000000 ? raw * 1000 : raw;
-    }
-
-    const numeric = Number(raw);
-    if (Number.isFinite(numeric)) {
-      return numeric < 1000000000000 ? numeric * 1000 : numeric;
-    }
-
-    const timestamp = new Date(raw).getTime();
-    return Number.isFinite(timestamp) ? timestamp : undefined;
   }
 
   private buildChart(seriesConfigs: HistogramSeriesConfig[]): {

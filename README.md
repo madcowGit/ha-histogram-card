@@ -25,7 +25,7 @@ Add **Histogram Card** from the card picker, then configure:
 - Independent bin counts, fixed bin sizes, or explicit ascending bin limits for each series.
 - Axis labels, bar width, gap width, data labels, and data-label position.
 
-The card fetches sensor history from Home Assistant's recorder history websocket API, then refreshes it every five minutes. It displays one sample per recorded state change. Sensors need recorder history enabled and should have numeric states. Values outside explicitly configured custom-bin limits are omitted.
+The card fetches sensor history from Home Assistant's recorder history websocket API, then refreshes it every five minutes. It includes the state active at the start of the selected period and one sample per recorded state change. Sensors need recorder history enabled and should have numeric states. Values outside explicitly configured custom-bin limits are omitted.
 
 ## YAML configuration
 
