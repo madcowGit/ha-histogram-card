@@ -91,7 +91,7 @@ export class HistogramCard extends LitElement {
       });
       const history = await this.hass.callApi<HistoryState[][]>(
         'GET',
-        `history/period/${encodeURIComponent(start.toISOString())}?${query}`,
+        `history/period/${start.toISOString()}?${query}`,
       );
       if (requestId !== this.requestId) return;
       const values: Record<string, number[]> = {};
