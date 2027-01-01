@@ -45,6 +45,12 @@ export class HistogramCard extends LitElement {
     };
   }
 
+  public connectedCallback(): void {
+    super.connectedCallback();
+    this.startRefreshTimer();
+    if (this.hass && this.config) this.loadHistory();
+  }
+
   protected updated(changed: PropertyValues): void {
     if (changed.has('config') || changed.has('hass')) {
       this.loadHistory();
@@ -57,6 +63,7 @@ export class HistogramCard extends LitElement {
     if (this.refreshTimer !== undefined) window.clearInterval(this.refreshTimer);
     this.refreshTimer = undefined;
     this.requestId += 1;
+    this.historyKey = '';
   }
 
   private startRefreshTimer(): void {
