@@ -7,7 +7,7 @@ import terser from '@rollup/plugin-terser';
 export default {
   input: 'src/histogram-card.ts',
   output: {
-    file: 'dist/ha-histogram-card.js',
+    file: 'ha-histogram-card.js',
     format: 'es',
     sourcemap: true,
   },

@@ -4,7 +4,7 @@
   "description": "Custom Home Assistant Lovelace card for rendering sensor data as a configurable histogram with multiple overlaid series.",
   "author": "Custom Card Developer",
   "license": "MIT",
-  "main": "dist/ha-histogram-card.js",
+  "main": "ha-histogram-card.js",
   "scripts": {
     "build": "rollup -c",
     "start": "rollup -c --watch",
