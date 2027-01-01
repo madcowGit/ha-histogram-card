@@ -89,7 +89,7 @@ export class HistogramCard extends LitElement {
         filter_entity_id: entities.join(','),
         no_attributes: '1',
       });
-      const history = await this.hass.callApi<HistoryState[][]>(
+      const history = await this.hass.callApi<HistoryState[][] | HistoryState[]>(
         'GET',
         `history/period/${start.toISOString()}?${query}`,
       );
@@ -97,9 +97,10 @@ export class HistogramCard extends LitElement {
       const values: Record<string, number[]> = {};
       const diagnostics: string[] = [];
       const historyByEntity: Record<string, HistoryState[]> = {};
-      history.forEach((entries) => {
-        const entity = entries.find((entry) => entry.entity_id)?.entity_id;
-        if (entity) historyByEntity[entity] = entries;
+      const records = history.flatMap((entry) => (Array.isArray(entry) ? entry : [entry]));
+      records.forEach((entry) => {
+        const entity = entry.entity_id ?? (entities.length === 1 ? entities[0] : undefined);
+        if (entity) (historyByEntity[entity] ??= []).push(entry);
       });
       entities.forEach((entity) => {
         const entityHistory = historyByEntity[entity] ?? [];
