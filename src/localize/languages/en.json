@@ -1,0 +1,19 @@
+{
+  "common": {
+    "no_entity": "Please configure at least one sensor entity.",
+    "loading": "Loading sensor history...",
+    "no_data": "No numeric measurements found in the selected time period."
+  },
+  "editor": {
+    "title": "Card Title",
+    "y_axis_mode": "Y-Axis Mode",
+    "time_period_days": "Time Period (days)",
+    "x_axis_label": "X-Axis Label (blank = sensor name)",
+    "y_axis_label": "Y-Axis Label (blank = default)",
+    "bar_width": "Bar Width (%)",
+    "gap_width": "Gap Width (px)",
+    "show_data_labels": "Show Data Labels",
+    "data_label_position": "Data Label Position",
+    "add_series": "Add Series"
+  }
+}

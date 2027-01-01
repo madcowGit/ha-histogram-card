@@ -1,538 +1,312 @@
-import { LitElement, css, html, PropertyValues, TemplateResult } from 'lit';
+import { LitElement, html, css, TemplateResult, PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { HomeAssistant, LovelaceCardEditor } from 'custom-card-helpers';
-import { HistoryCardConfig, HistoryChartSeries, HistoryPoint, HistoryStreamMessage } from './types';
+import { HistogramCardConfig, SeriesResult } from './types';
+import { CARD_VERSION, DEFAULT_TIME_PERIOD_DAYS } from './const';
+import { loadAllSeries } from './utils';
+import { localize } from './localize/localize';
+import './editor';
 
-const COLORS = ['#03a9f4', '#ff9800', '#4caf50', '#e91e63', '#9c27b0', '#00bcd4'];
-const SVG_WIDTH = 800;
-const SVG_HEIGHT = 360;
-const PLOT = { left: 64, right: 20, top: 24, bottom: 58 };
-const REQUEST_TIMEOUT_MS = 30_000;
-const EMPTY_HISTORY_WARNING_MS = 500;
-const RETRY_DELAY_MS = 30_000;
+/* eslint-disable no-console */
+console.info(
+  `%c HA-HISTOGRAM-CARD %c v${CARD_VERSION} `,
+  'color: white; background: #3b82f6; font-weight: 700;',
+  'color: #3b82f6; background: white; font-weight: 700;'
+);
 
-interface HistoryRange {
-  start: number;
-  end: number;
-}
+(window as any).customCards = (window as any).customCards || [];
+(window as any).customCards.push({
+  type: 'ha-histogram-card',
+  name: 'Histogram Card',
+  description: 'Displays historical sensor measurements as a customizable histogram with overlaid series.',
+  preview: true,
+});
 
-@customElement('histogram-card')
+@customElement('ha-histogram-card')
 export class HistogramCard extends LitElement {
   public static async getConfigElement(): Promise<LovelaceCardEditor> {
-    await import('./editor');
-    return document.createElement('histogram-card-editor') as LovelaceCardEditor;
+    return document.createElement('ha-histogram-card-editor') as LovelaceCardEditor;
   }
 
-  public static getStubConfig(): Record<string, unknown> {
-    return { type: 'custom:histogram-card', series: [{ entity: '' }] };
+  public static getStubConfig(): HistogramCardConfig {
+    return {
+      type: 'custom:ha-histogram-card',
+      title: 'Sensor Histogram',
+      y_axis_mode: 'count',
+      time_period_days: DEFAULT_TIME_PERIOD_DAYS,
+      bar_width: 80,
+      gap_width: 4,
+      show_data_labels: true,
+      data_label_position: 'top',
+      series: [],
+    };
   }
 
   @property({ attribute: false }) public hass!: HomeAssistant;
-  @state() private config?: HistoryCardConfig;
-  @state() private samples: Record<string, HistoryPoint[]> = {};
-  @state() private historyRange?: HistoryRange;
-  @state() private loading = false;
-  @state() private historyError = '';
+  @state() private _config!: HistogramCardConfig;
+  @state() private _results: SeriesResult[] = [];
+  @state() private _loading = false;
+  @state() private _error?: string;
+  private _lastFetch = 0;
 
-  private historyTimeout?: number;
-  private emptyHistoryTimer?: number;
-  private retryTimer?: number;
-  private unsubscribeHistory?: () => void;
-  private requestId = 0;
-  private historyKey = '';
-
-  public setConfig(config: HistoryCardConfig): void {
-    if (!config) throw new Error('Invalid time-history card configuration.');
-    this.config = {
+  public setConfig(config: HistogramCardConfig): void {
+    if (!config) throw new Error('Invalid configuration');
+    this._config = {
+      y_axis_mode: 'count',
+      time_period_days: DEFAULT_TIME_PERIOD_DAYS,
+      bar_width: 80,
+      gap_width: 4,
+      show_data_labels: true,
+      data_label_position: 'top',
+      series: [],
       ...config,
-      series: config.series ?? [],
-      period_days: config.period_days ?? 1,
     };
+    this._lastFetch = 0;
   }
 
-  public connectedCallback(): void {
-    super.connectedCallback();
-    if (this.hass && this.config) this.loadHistory();
+  public getCardSize(): number {
+    return 4;
   }
 
-  protected updated(changed: PropertyValues): void {
-    if (changed.has('config') || changed.has('hass')) this.loadHistory();
+  protected updated(changedProps: PropertyValues): void {
+    super.updated(changedProps);
+    if (!this.hass || !this._config) return;
+    const now = Date.now();
+    if (changedProps.has('_config') || now - this._lastFetch > 60000) {
+      this._fetchData();
+    }
   }
 
-  public disconnectedCallback(): void {
-    super.disconnectedCallback();
-    this.requestId += 1;
-    this.historyKey = '';
-    this.stopHistoryStream();
-    if (this.retryTimer !== undefined) window.clearTimeout(this.retryTimer);
-    this.retryTimer = undefined;
-  }
-
-  private stopHistoryStream(): void {
-    if (this.historyTimeout !== undefined) window.clearTimeout(this.historyTimeout);
-    if (this.emptyHistoryTimer !== undefined) window.clearTimeout(this.emptyHistoryTimer);
-    this.historyTimeout = undefined;
-    this.emptyHistoryTimer = undefined;
-    this.unsubscribeHistory?.();
-    this.unsubscribeHistory = undefined;
-  }
-
-  private loadHistory(force = false): void {
-    if (!this.hass || !this.config) return;
-
-    const entities = [...new Set(this.config.series.map((series) => series.entity).filter(Boolean))];
-    const periodDays = Math.max(0.01, this.config.period_days ?? 1);
-    const key = `${entities.join(',')}|${periodDays}`;
-    if (!force && key === this.historyKey) return;
-    this.historyKey = key;
-    const requestId = ++this.requestId;
-    this.stopHistoryStream();
-    if (this.retryTimer !== undefined) window.clearTimeout(this.retryTimer);
-    this.retryTimer = undefined;
-
-    if (entities.length === 0) {
-      this.samples = {};
-      this.historyError = '';
-      this.loading = false;
+  private async _fetchData(): Promise<void> {
+    if (!this._config.series || this._config.series.length === 0) {
+      this._results = [];
       return;
     }
-
-    const end = new Date();
-    const start = new Date(end.getTime() - periodDays * 86400000);
-    const request = {
-      type: 'history/stream',
-      start_time: start.toISOString(),
-      entity_ids: entities,
-      include_start_time_state: true,
-      significant_changes_only: false,
-      minimal_response: false,
-      no_attributes: true,
-    };
-
-    this.historyRange = { start: start.getTime(), end: end.getTime() };
-    this.samples = {};
-    this.loading = true;
-    this.historyError = '';
-
-    let receivedMessage = false;
-    let lastRetrievedData: HistoryStreamMessage | undefined;
-    let stage = 'subscribe to history/stream';
-    const connection = this.hass.connection;
-    this.historyTimeout = window.setTimeout(() => {
-      if (requestId !== this.requestId || receivedMessage) return;
-      this.failHistoryRequest(
-        requestId,
-        stage,
-        request,
-        lastRetrievedData,
-        new Error(`No history stream message received within ${REQUEST_TIMEOUT_MS / 1000} seconds.`),
+    this._loading = true;
+    this._error = undefined;
+    this._lastFetch = Date.now();
+    try {
+      this._results = await loadAllSeries(
+        this.hass,
+        this._config.series,
+        this._config.time_period_days ?? DEFAULT_TIME_PERIOD_DAYS,
+        this._config.y_axis_mode || 'count'
       );
-    }, REQUEST_TIMEOUT_MS);
-
-    try {
-      const subscription = connection.subscribeMessage<HistoryStreamMessage>((history) => {
-        if (requestId !== this.requestId) return;
-        receivedMessage = true;
-        lastRetrievedData = history;
-        if (this.historyTimeout !== undefined) window.clearTimeout(this.historyTimeout);
-        this.historyTimeout = undefined;
-
-        try {
-          stage = 'normalize history stream message';
-          const now = Date.now();
-          const windowStart = now - periodDays * 86400000;
-          this.historyRange = { start: windowStart, end: now };
-          const incoming = this.normalizeHistory(history, entities, windowStart, now);
-          this.samples = this.mergeHistory(this.samples, incoming, windowStart);
-          this.historyError = '';
-          this.loading = false;
-
-          if (this.emptyHistoryTimer === undefined) {
-            this.emptyHistoryTimer = window.setTimeout(() => {
-              this.emptyHistoryTimer = undefined;
-              const pointCount = Object.values(this.samples).reduce((total, points) => total + points.length, 0);
-              if (requestId === this.requestId && pointCount === 0) {
-                console.warn('[histogram-card] History stream contained no timestamped numeric points.', {
-                  stage: 'validate normalized history stream',
-                  request,
-                  retrievedData: lastRetrievedData,
-                });
-              }
-            }, EMPTY_HISTORY_WARNING_MS);
-          }
-        } catch (error) {
-          this.failHistoryRequest(requestId, stage, request, history, error);
-        }
-      }, request);
-
-      subscription
-        .then((unsubscribe) => {
-          if (requestId !== this.requestId) {
-            unsubscribe();
-            return;
-          }
-          this.unsubscribeHistory = unsubscribe;
-        })
-        .catch((error: unknown) => {
-          this.failHistoryRequest(requestId, stage, request, lastRetrievedData, error);
-        });
-    } catch (error) {
-      this.failHistoryRequest(requestId, stage, request, lastRetrievedData, error);
-    }
-  }
-
-  private normalizeHistory(
-    history: HistoryStreamMessage,
-    entities: string[],
-    startTime: number,
-    endTime: number,
-  ): Record<string, HistoryPoint[]> {
-    return Object.fromEntries(
-      entities.map((entity) => {
-        const points = (history.states[entity] ?? [])
-          .map((entry) => {
-            const value = this.parseNumericState(entry.s ?? entry.state);
-            const timestamp = this.parseTimestamp(entry.lu ?? entry.last_updated ?? entry.lc ?? entry.last_changed);
-            if (!Number.isFinite(value) || timestamp === undefined || timestamp > endTime) return undefined;
-            return { timestamp: Math.max(startTime, timestamp), value };
-          })
-          .filter((point): point is HistoryPoint => point !== undefined)
-          .sort((a, b) => a.timestamp - b.timestamp);
-        return [entity, points];
-      }),
-    );
-  }
-
-  private mergeHistory(
-    current: Record<string, HistoryPoint[]>,
-    incoming: Record<string, HistoryPoint[]>,
-    startTime: number,
-  ): Record<string, HistoryPoint[]> {
-    return Object.fromEntries(
-      Object.entries(incoming).map(([entity, points]) => {
-        const unique = new Map<string, HistoryPoint>();
-        const previousPoints = current[entity] ?? [];
-        const carryIn = previousPoints.filter((point) => point.timestamp < startTime).pop();
-        const retained = [...previousPoints, ...points].filter((point) => point.timestamp >= startTime);
-        if (carryIn && !retained.some((point) => point.timestamp === startTime)) {
-          retained.unshift({ timestamp: startTime, value: carryIn.value });
-        }
-        retained.forEach((point) => unique.set(`${point.timestamp}:${point.value}`, point));
-        return [entity, [...unique.values()].sort((a, b) => a.timestamp - b.timestamp)];
-      }),
-    );
-  }
-
-  private failHistoryRequest(
-    requestId: number,
-    stage: string,
-    request: object,
-    retrievedData: unknown,
-    error: unknown,
-  ): void {
-    if (requestId !== this.requestId) return;
-    this.historyError = `${stage}: ${this.errorMessage(error)}`;
-    this.loading = false;
-    this.requestId += 1;
-    this.stopHistoryStream();
-    this.retryTimer = window.setTimeout(() => {
-      this.retryTimer = undefined;
-      this.loadHistory(true);
-    }, RETRY_DELAY_MS);
-    console.error('[histogram-card] Time-history pipeline failed.', {
-      stage,
-      request,
-      retrievedData,
-      error,
-    });
-  }
-
-  private parseNumericState(raw: string | number | undefined): number {
-    if (typeof raw === 'number') return raw;
-    if (typeof raw !== 'string' || raw.trim() === '') return Number.NaN;
-
-    const value = raw.trim();
-    const dotIndex = value.lastIndexOf('.');
-    const commaIndex = value.lastIndexOf(',');
-    let normalized = value;
-
-    if (dotIndex >= 0 && commaIndex >= 0) {
-      normalized = commaIndex > dotIndex ? value.replace(/\./g, '').replace(',', '.') : value.replace(/,/g, '');
-    } else if (commaIndex >= 0) {
-      normalized = value.replace(',', '.');
-    }
-
-    return Number(normalized);
-  }
-
-  private parseTimestamp(raw: string | number | undefined): number | undefined {
-    if (typeof raw === 'number') return raw < 1_000_000_000_000 ? raw * 1000 : raw;
-    if (typeof raw !== 'string' || raw.trim() === '') return undefined;
-
-    const numeric = Number(raw);
-    if (Number.isFinite(numeric)) return numeric < 1_000_000_000_000 ? numeric * 1000 : numeric;
-
-    const timestamp = Date.parse(raw);
-    return Number.isFinite(timestamp) ? timestamp : undefined;
-  }
-
-  private errorMessage(error: unknown): string {
-    if (error instanceof Error) return `${error.name}: ${error.message}`;
-    if (typeof error === 'string') return error;
-    try {
-      return JSON.stringify(error) ?? String(error);
-    } catch {
-      return String(error);
+    } catch (err: any) {
+      this._error = err?.message || 'Failed to fetch sensor history.';
+    } finally {
+      this._loading = false;
     }
   }
 
   protected render(): TemplateResult {
-    if (!this.config) return html``;
-    if (!this.hass) return html`<ha-card><div class="message">Waiting for Home Assistant…</div></ha-card>`;
+    if (!this._config) return html``;
 
-    const configuredSeries = this.config.series.filter((series) => series.entity);
-    if (configuredSeries.length === 0) {
-      return html`<ha-card><div class="message">Select at least one sensor.</div></ha-card>`;
-    }
-    const missingEntity = configuredSeries.find((series) => !this.hass.states[series.entity]);
-    if (missingEntity) {
-      return html`<ha-card><div class="message error">Entity not found: ${missingEntity.entity}</div></ha-card>`;
-    }
-    if (this.historyError) {
-      return html`<ha-card><div class="message error">History error: ${this.historyError}</div></ha-card>`;
+    if (!this._config.series || this._config.series.length === 0) {
+      return html`
+        <ha-card .header=${this._config.title || 'Histogram Card'}>
+          <div class="card-content muted">${localize('common.no_entity')}</div>
+        </ha-card>
+      `;
     }
 
-    const series: HistoryChartSeries[] = configuredSeries.map((config, index) => ({
-      entity: config.entity,
-      label: config.name || this.hass.states[config.entity]?.attributes.friendly_name || config.entity,
-      color: config.color || COLORS[index % COLORS.length],
-      points: this.samples[config.entity] ?? [],
-    }));
-    const points = series.flatMap((entry) => entry.points);
-    const title = this.config.title || 'Sensor history';
-    const xLabel = this.config.x_axis_label || 'Time';
-    const defaultYLabel =
-      this.hass.states[configuredSeries[0].entity]?.attributes.unit_of_measurement ?? configuredSeries[0].entity;
-    const yLabel = this.config.y_axis_label || String(defaultYLabel);
-    const plotWidth = SVG_WIDTH - PLOT.left - PLOT.right;
-    const plotHeight = SVG_HEIGHT - PLOT.top - PLOT.bottom;
-    const range = this.getTimeRange(points);
-    const { valueMin, valueMax } = points.reduce(
-      (extent, point) => ({
-        valueMin: Math.min(extent.valueMin, point.value),
-        valueMax: Math.max(extent.valueMax, point.value),
-      }),
-      { valueMin: Number.POSITIVE_INFINITY, valueMax: Number.NEGATIVE_INFINITY },
+    if (this._loading && this._results.length === 0) {
+      return html`
+        <ha-card .header=${this._config.title || 'Histogram Card'}>
+          <div class="card-content muted">${localize('common.loading')}</div>
+        </ha-card>
+      `;
+    }
+
+    if (this._error) {
+      return html`
+        <ha-card .header=${this._config.title || 'Histogram Card'}>
+          <div class="card-content error">${this._error}</div>
+        </ha-card>
+      `;
+    }
+
+    const maxBins = Math.max(...this._results.map((r) => r.bins.length), 0);
+    const maxValue = Math.max(
+      ...this._results.flatMap((r) => r.bins.map((b) => b.value)),
+      1
     );
-    const minValue = Number.isFinite(valueMin) ? valueMin : 0;
-    const maxValue = Number.isFinite(valueMax) ? valueMax : 1;
-    const valuePadding = maxValue === minValue ? Math.abs(minValue) * 0.05 || 1 : (maxValue - minValue) * 0.05;
-    const yMin = minValue - valuePadding;
-    const yMax = maxValue + valuePadding;
-    const xToCoord = (timestamp: number): number =>
-      PLOT.left + ((timestamp - range.start) / (range.end - range.start || 1)) * plotWidth;
-    const yToCoord = (value: number): number => PLOT.top + ((yMax - value) / (yMax - yMin || 1)) * plotHeight;
-    const yTicks = Array.from({ length: 5 }, (_, index) => yMin + ((yMax - yMin) * index) / 4);
-    const xTicks = Array.from({ length: 5 }, (_, index) => range.start + ((range.end - range.start) * index) / 4);
-    const dateOptions: Intl.DateTimeFormatOptions =
-      (this.config.period_days ?? 1) > 1
-        ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
-        : { hour: '2-digit', minute: '2-digit' };
+
+    const yAxisMode = this._config.y_axis_mode || 'count';
+    const yLabel =
+      this._config.y_axis_label ||
+      (yAxisMode === 'percentage' ? 'Percentage (%)' : 'Count');
+    const xLabel =
+      this._config.x_axis_label ||
+      this._results[0]?.label ||
+      'Sensor Value';
+    const barWidth = Math.min(100, Math.max(10, this._config.bar_width ?? 80));
+    const gapWidth = Math.max(0, this._config.gap_width ?? 4);
+    const showLabels = Boolean(this._config.show_data_labels);
+    const labelPos = this._config.data_label_position || 'top';
 
     return html`
-      <ha-card .header=${title}>
-        <div class="chart-wrap">
-          ${this.loading ? html`<div class="loading">Loading history…</div>` : ''}
-          ${points.length > 0
-            ? html`
-                <svg viewBox="0 0 ${SVG_WIDTH} ${SVG_HEIGHT}" role="img" aria-label="${title}: ${xLabel}">
-                  ${yTicks.map((tick) => {
-                    const y = yToCoord(tick);
-                    return html`
-                      <line class="grid" x1=${PLOT.left} x2=${SVG_WIDTH - PLOT.right} y1=${y} y2=${y}></line>
-                      <text class="tick" x=${PLOT.left - 8} y=${y + 4} text-anchor="end">
-                        ${this.formatNumber(tick)}
-                      </text>
-                    `;
-                  })}
-                  ${xTicks.map((tick) => {
-                    const x = xToCoord(tick);
-                    return html`
-                      <line class="grid vertical" x1=${x} x2=${x} y1=${PLOT.top} y2=${SVG_HEIGHT - PLOT.bottom}></line>
-                      <text class="tick" x=${x} y=${SVG_HEIGHT - PLOT.bottom + 18} text-anchor="middle">
-                        ${new Date(tick).toLocaleString(this.hass.language || undefined, dateOptions)}
-                      </text>
-                    `;
-                  })}
-                  ${series.map((entry) => {
-                    const path = entry.points
-                      .map(
-                        (point, index) =>
-                          `${index === 0 ? 'M' : 'L'} ${xToCoord(point.timestamp)} ${yToCoord(point.value)}`,
-                      )
-                      .join(' ');
-                    return html`
-                      <path class="series-line" d=${path} stroke=${entry.color}>
-                        <title>${entry.label}</title>
-                      </path>
-                    `;
-                  })}
-                  <line
-                    class="axis"
-                    x1=${PLOT.left}
-                    x2=${SVG_WIDTH - PLOT.right}
-                    y1=${SVG_HEIGHT - PLOT.bottom}
-                    y2=${SVG_HEIGHT - PLOT.bottom}
-                  ></line>
-                  <text class="axis-label" x=${PLOT.left + plotWidth / 2} y=${SVG_HEIGHT - 8} text-anchor="middle">
-                    ${xLabel}
-                  </text>
-                  <text
-                    class="axis-label"
-                    x="16"
-                    y=${PLOT.top + plotHeight / 2}
-                    text-anchor="middle"
-                    transform="rotate(-90 16 ${PLOT.top + plotHeight / 2})"
-                  >
-                    ${yLabel}
-                  </text>
-                </svg>
-                <div class="legend">
-                  ${series.map(
-                    (entry) => html`
-                      <span class="legend-item">
-                        <span class="swatch" style="background:${entry.color}"></span>${entry.label}
-                      </span>
-                    `,
-                  )}
+      <ha-card .header=${this._config.title || ''}>
+        <div class="card-content">
+          <div class="legend">
+            ${this._results.map(
+              (r) => html`
+                <div class="legend-item">
+                  <span class="swatch" style="background:${r.color}"></span>
+                  <span>${r.label} (n=${r.total})</span>
                 </div>
               `
-            : html`
-                <div class="message">
-                  ${this.loading
-                    ? 'Waiting for timestamped numeric history…'
-                    : 'No timestamped numeric history was returned. Check the browser console for the history response and processing stage.'}
-                </div>
-              `}
-          <div class="period">Last ${this.formatNumber(this.config.period_days ?? 1)} days</div>
+            )}
+          </div>
+
+          <div class="chart-wrapper">
+            <div class="y-axis-label">${yLabel}</div>
+            <div class="bars-area" style="gap:${gapWidth}px">
+              ${Array.from({ length: maxBins }).map((_, binIdx) => {
+                const primaryBin = this._results[0]?.bins[binIdx];
+                return html`
+                  <div class="bin-slot">
+                    <div class="bar-overlay-container">
+                      ${this._results.map((res) => {
+                        const bin = res.bins[binIdx];
+                        if (!bin) return html``;
+                        const heightPct = (bin.value / maxValue) * 100;
+                        const formattedVal =
+                          yAxisMode === 'percentage'
+                            ? `${bin.percentage.toFixed(1)}%`
+                            : `${bin.count}`;
+                        return html`
+                          <div
+                            class="bar"
+                            title="${res.label} [${bin.label}]: ${formattedVal}"
+                            style="height:${heightPct}%;width:${barWidth}%;background:${res.color};opacity:${this._results.length > 1 ? 0.65 : 1};"
+                          >
+                            ${showLabels && bin.value > 0
+                              ? html`<span class="data-label pos-${labelPos}">${formattedVal}</span>`
+                              : html``}
+                          </div>
+                        `;
+                      })}
+                    </div>
+                    <div class="bin-label">${primaryBin?.label || ''}</div>
+                  </div>
+                `;
+              })}
+            </div>
+          </div>
+
+          <div class="x-axis-label">${xLabel}</div>
         </div>
       </ha-card>
     `;
   }
 
-  private getTimeRange(points: HistoryPoint[]): HistoryRange {
-    if (this.historyRange) return this.historyRange;
-    if (points.length === 0) {
-      const now = Date.now();
-      return { start: now - 86400000, end: now };
-    }
-    return {
-      start: points[0].timestamp,
-      end: points[points.length - 1].timestamp,
-    };
-  }
-
-  private formatNumber(value: number): string {
-    return Number(value.toPrecision(4)).toLocaleString('en-GB');
-  }
-
   static styles = css`
-    :host {
-      display: block;
+    .card-content {
+      padding: 16px;
     }
-    .chart-wrap {
-      position: relative;
-      padding: 12px 12px 8px;
+    .muted {
+      color: var(--secondary-text-color);
     }
-    svg {
-      display: block;
-      width: 100%;
-      height: auto;
-      overflow: visible;
-    }
-    .grid {
-      stroke: var(--divider-color, #888);
-      stroke-opacity: 0.35;
-      stroke-dasharray: 3 4;
-    }
-    .vertical {
-      stroke-dasharray: 2 6;
-    }
-    .axis {
-      stroke: var(--primary-text-color);
-      stroke-opacity: 0.65;
-    }
-    .tick {
-      fill: var(--secondary-text-color);
-      font: 11px sans-serif;
-    }
-    .axis-label {
-      fill: var(--primary-text-color);
-      font: 12px sans-serif;
-    }
-    .series-line {
-      fill: none;
-      stroke-width: 2;
-      stroke-linecap: round;
-      stroke-linejoin: round;
+    .error {
+      color: var(--error-color, #ef4444);
     }
     .legend {
       display: flex;
       flex-wrap: wrap;
-      justify-content: center;
-      gap: 8px 16px;
-      padding: 4px 8px 10px;
+      gap: 12px;
+      margin-bottom: 12px;
       font-size: 12px;
     }
     .legend-item {
-      display: inline-flex;
+      display: flex;
       align-items: center;
       gap: 6px;
     }
     .swatch {
-      display: inline-block;
-      width: 12px;
-      height: 3px;
+      width: 10px;
+      height: 10px;
       border-radius: 2px;
     }
-    .period {
-      color: var(--secondary-text-color);
-      font-size: 11px;
-      text-align: right;
-      padding: 0 8px 4px;
+    .chart-wrapper {
+      display: flex;
+      align-items: stretch;
+      height: 220px;
     }
-    .message {
-      color: var(--secondary-text-color);
-      padding: 24px 16px;
+    .y-axis-label {
+      writing-mode: vertical-rl;
+      transform: rotate(180deg);
       text-align: center;
-    }
-    .error {
-      color: var(--error-color, #db4437);
-    }
-    .loading {
-      position: absolute;
-      right: 16px;
-      top: 6px;
-      color: var(--secondary-text-color);
       font-size: 11px;
+      color: var(--secondary-text-color);
+      margin-right: 8px;
+    }
+    .bars-area {
+      flex: 1;
+      display: flex;
+      align-items: flex-end;
+      border-left: 1px solid var(--divider-color, #ccc);
+      border-bottom: 1px solid var(--divider-color, #ccc);
+      padding: 12px 4px 0 4px;
+    }
+    .bin-slot {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      height: 100%;
+    }
+    .bar-overlay-container {
+      position: relative;
+      flex: 1;
+      width: 100%;
+      display: flex;
+      justify-content: center;
+      align-items: flex-end;
+    }
+    .bar {
+      position: absolute;
+      bottom: 0;
+      border-radius: 3px 3px 0 0;
+      transition: height 0.25s ease;
+      display: flex;
+      justify-content: center;
+    }
+    .data-label {
+      position: absolute;
+      font-size: 10px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .pos-top {
+      top: -16px;
+      color: var(--primary-text-color);
+    }
+    .pos-middle {
+      top: 50%;
+      transform: translateY(-50%);
+      color: #fff;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+    }
+    .pos-bottom {
+      bottom: 2px;
+      color: #fff;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+    }
+    .bin-label {
+      font-size: 10px;
+      color: var(--secondary-text-color);
+      margin-top: 4px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 100%;
+    }
+    .x-axis-label {
+      text-align: center;
+      font-size: 12px;
+      color: var(--secondary-text-color);
+      margin-top: 8px;
     }
   `;
 }
-
-declare global {
-  interface HTMLElementTagNameMap {
-    'histogram-card': HistogramCard;
-  }
-}
-
-interface WindowWithCustomCards extends Window {
-  customCards: Array<{ type: string; name: string; description: string }>;
-}
-
-const customWindow = window as unknown as WindowWithCustomCards;
-customWindow.customCards = customWindow.customCards || [];
-customWindow.customCards.push({
-  type: 'histogram-card',
-  name: 'Time History Card',
-  description: 'Plot numeric sensor history over time.',
-});

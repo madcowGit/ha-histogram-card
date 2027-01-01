@@ -1,43 +1,47 @@
 import { LovelaceCardConfig } from 'custom-card-helpers';
 
-export interface HistorySeriesConfig {
+export type BinMode = 'count' | 'size' | 'custom';
+export type YAxisMode = 'count' | 'percentage';
+export type DataLabelPosition = 'top' | 'middle' | 'bottom';
+
+export interface HistogramSeriesConfig {
   entity: string;
   name?: string;
   color?: string;
+  bin_mode: BinMode;
+  bin_count?: number;
+  bin_size?: number;
+  bin_limits?: number[];
+  use_statistics?: boolean;
 }
 
-export interface HistoryCardConfig extends LovelaceCardConfig {
+export interface HistogramCardConfig extends LovelaceCardConfig {
   type: string;
   title?: string;
-  series: HistorySeriesConfig[];
-  period_days?: number;
+  series: HistogramSeriesConfig[];
+  y_axis_mode?: YAxisMode;
+  time_period_days?: number;
   x_axis_label?: string;
   y_axis_label?: string;
+  bar_width?: number;
+  gap_width?: number;
+  show_data_labels?: boolean;
+  data_label_position?: DataLabelPosition;
 }
 
-export interface HistoryState {
-  state?: string | number;
-  s?: string | number;
-  entity_id?: string;
-  last_changed?: string | number;
-  lc?: string | number;
-  last_updated?: string | number;
-  lu?: string | number;
-}
-
-export interface HistoryStreamMessage {
-  states: Record<string, HistoryState[]>;
-  start_time?: number;
-}
-
-export interface HistoryPoint {
-  timestamp: number;
+export interface HistogramBin {
+  x0: number;
+  x1: number;
+  label: string;
+  count: number;
+  percentage: number;
   value: number;
 }
 
-export interface HistoryChartSeries {
-  entity: string;
+export interface SeriesResult {
+  config: HistogramSeriesConfig;
   label: string;
   color: string;
-  points: HistoryPoint[];
+  total: number;
+  bins: HistogramBin[];
 }

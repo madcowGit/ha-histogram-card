@@ -1,5 +1,6 @@
 {
-  "name": "Sensor Time History Card",
+  "name": "Histogram Card",
+  "content_in_root": false,
   "filename": "ha-histogram-card.js",
   "render_readme": true
 }

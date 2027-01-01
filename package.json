@@ -1,57 +1,31 @@
 {
   "name": "ha-histogram-card",
-  "type": "module",
-  "version": "2.0.0",
-  "packageManager": "yarn@4.12.0",
-  "description": "Home Assistant sensor time-history card",
-  "keywords": [
-    "home-assistant",
-    "homeassistant",
-    "hass",
-    "automation",
-    "lovelace",
-    "custom-cards"
-  ],
-  "module": "ha-histogram-card.js",
-  "repository": "https://github.com/madcowGit/ha-histogram-card.git",
-  "author": "madcowGit",
+  "version": "1.0.0",
+  "description": "Custom Home Assistant Lovelace card for rendering sensor data as a configurable histogram with multiple overlaid series.",
+  "author": "Custom Card Developer",
   "license": "MIT",
-  "dependencies": {
-    "@lit-labs/context": "0.5.1",
-    "@lit-labs/motion": "1.0.7",
-    "@lit-labs/observers": "2.1.0",
-    "@lit-labs/virtualizer": "2.0.12",
-    "custom-card-helpers": "2.0.0",
-    "home-assistant-js-websocket": "9.9.0",
-    "lit": "^3.3.3"
+  "main": "dist/ha-histogram-card.js",
+  "scripts": {
+    "build": "rollup -c",
+    "start": "rollup -c --watch",
+    "lint": "eslint src/**/*.ts",
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@eslint/js": "^10.0.1",
-    "@rollup/plugin-commonjs": "^26.0.0",
-    "@rollup/plugin-json": "^6.1.0",
-    "@rollup/plugin-node-resolve": "^16.1.0",
+    "@rollup/plugin-commonjs": "^25.0.0",
+    "@rollup/plugin-json": "^6.0.0",
+    "@rollup/plugin-node-resolve": "^15.2.0",
     "@rollup/plugin-terser": "^0.4.4",
     "@rollup/plugin-typescript": "^11.1.0",
-    "@typescript-eslint/eslint-plugin": "^8.75.0",
-    "@typescript-eslint/parser": "^8.0.0",
-    "esbuild": "^0.25.0",
-    "eslint": "^10.17.0",
-    "eslint-config-prettier": "^10.1.8",
-    "eslint-plugin-import": "^2.32.0",
-    "eslint-plugin-prettier": "^5.5.5",
-    "prettier": "^3.8.1",
-    "rollup": "^4.20.0",
-    "rollup-plugin-css-only": "^4.5.5",
-    "rollup-plugin-esbuild": "^6.2.1",
-    "rollup-plugin-serve": "^3.0.0",
-    "tslib": "^2.9.1",
-    "typescript": "^5.9.3"
+    "@typescript-eslint/eslint-plugin": "^6.0.0",
+    "@typescript-eslint/parser": "^6.0.0",
+    "eslint": "^8.45.0",
+    "rollup": "^4.0.0",
+    "tslib": "^2.6.0",
+    "typescript": "^5.1.6"
   },
-  "scripts": {
-    "start": "rollup -c rollup.config.dev.js --watch",
-    "build": "yarn clean && yarn lint && yarn rollup",
-    "clean": "rm -f ha-histogram-card.js",
-    "lint": "eslint src/**/*.ts",
-    "rollup": "rollup -c"
+  "dependencies": {
+    "custom-card-helpers": "^1.9.0",
+    "lit": "^3.0.0"
   }
 }

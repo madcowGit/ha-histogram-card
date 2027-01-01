@@ -1,4 +1,0 @@
-default_config:
-demo:
-homeassistant_alerts:
-  enabled: false
