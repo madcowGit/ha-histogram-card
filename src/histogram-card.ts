@@ -1,13 +1,15 @@
 import { LitElement, css, html, PropertyValues, TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { HomeAssistant, LovelaceCardEditor } from 'custom-card-helpers';
-import { HistoryCardConfig, HistoryChartSeries, HistoryPoint, HistoryResponse, HistoryState } from './types';
+import { HistoryCardConfig, HistoryChartSeries, HistoryPoint, HistoryStreamMessage } from './types';
 
 const COLORS = ['#03a9f4', '#ff9800', '#4caf50', '#e91e63', '#9c27b0', '#00bcd4'];
 const SVG_WIDTH = 800;
 const SVG_HEIGHT = 360;
 const PLOT = { left: 64, right: 20, top: 24, bottom: 58 };
 const REQUEST_TIMEOUT_MS = 30_000;
+const EMPTY_HISTORY_WARNING_MS = 500;
+const RETRY_DELAY_MS = 30_000;
 
 interface HistoryRange {
   start: number;
@@ -32,7 +34,10 @@ export class HistogramCard extends LitElement {
   @state() private loading = false;
   @state() private historyError = '';
 
-  private refreshTimer?: number;
+  private historyTimeout?: number;
+  private emptyHistoryTimer?: number;
+  private retryTimer?: number;
+  private unsubscribeHistory?: () => void;
   private requestId = 0;
   private historyKey = '';
 
@@ -47,31 +52,32 @@ export class HistogramCard extends LitElement {
 
   public connectedCallback(): void {
     super.connectedCallback();
-    this.startRefreshTimer();
     if (this.hass && this.config) this.loadHistory();
   }
 
   protected updated(changed: PropertyValues): void {
-    if (changed.has('config') || changed.has('hass')) {
-      this.loadHistory();
-      this.startRefreshTimer();
-    }
+    if (changed.has('config') || changed.has('hass')) this.loadHistory();
   }
 
   public disconnectedCallback(): void {
     super.disconnectedCallback();
-    if (this.refreshTimer !== undefined) window.clearInterval(this.refreshTimer);
-    this.refreshTimer = undefined;
     this.requestId += 1;
     this.historyKey = '';
+    this.stopHistoryStream();
+    if (this.retryTimer !== undefined) window.clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
   }
 
-  private startRefreshTimer(): void {
-    if (this.refreshTimer !== undefined) return;
-    this.refreshTimer = window.setInterval(() => this.loadHistory(true), 5 * 60 * 1000);
+  private stopHistoryStream(): void {
+    if (this.historyTimeout !== undefined) window.clearTimeout(this.historyTimeout);
+    if (this.emptyHistoryTimer !== undefined) window.clearTimeout(this.emptyHistoryTimer);
+    this.historyTimeout = undefined;
+    this.emptyHistoryTimer = undefined;
+    this.unsubscribeHistory?.();
+    this.unsubscribeHistory = undefined;
   }
 
-  private async loadHistory(force = false): Promise<void> {
+  private loadHistory(force = false): void {
     if (!this.hass || !this.config) return;
 
     const entities = [...new Set(this.config.series.map((series) => series.entity).filter(Boolean))];
@@ -79,6 +85,10 @@ export class HistogramCard extends LitElement {
     const key = `${entities.join(',')}|${periodDays}`;
     if (!force && key === this.historyKey) return;
     this.historyKey = key;
+    const requestId = ++this.requestId;
+    this.stopHistoryStream();
+    if (this.retryTimer !== undefined) window.clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
 
     if (entities.length === 0) {
       this.samples = {};
@@ -90,93 +100,96 @@ export class HistogramCard extends LitElement {
     const end = new Date();
     const start = new Date(end.getTime() - periodDays * 86400000);
     const request = {
-      type: 'history/history_during_period',
+      type: 'history/stream',
       start_time: start.toISOString(),
-      end_time: end.toISOString(),
       entity_ids: entities,
       include_start_time_state: true,
-      minimal_response: true,
+      significant_changes_only: false,
+      minimal_response: false,
       no_attributes: true,
     };
-    const requestId = ++this.requestId;
-    let stage = 'prepare request';
-    let retrievedData: unknown;
-    let timeoutId: number | undefined;
 
     this.historyRange = { start: start.getTime(), end: end.getTime() };
     this.samples = {};
     this.loading = true;
     this.historyError = '';
 
-    try {
-      stage = 'request history over WebSocket';
-      const timeout = new Promise<never>((_, reject) => {
-        timeoutId = window.setTimeout(
-          () => reject(new Error(`WebSocket history request timed out after ${REQUEST_TIMEOUT_MS / 1000} seconds.`)),
-          REQUEST_TIMEOUT_MS,
-        );
-      });
-      const history = await Promise.race([this.hass.callWS<HistoryResponse>(request), timeout]);
-      if (requestId !== this.requestId) return;
-      retrievedData = history;
-
-      stage = 'normalize history response';
-      const samples = this.normalizeHistory(history, entities, start.getTime(), end.getTime());
-      this.samples = samples;
-
-      const pointCount = Object.values(samples).reduce((total, points) => total + points.length, 0);
-      if (pointCount === 0) {
-        stage = 'validate normalized history';
-        console.warn('[histogram-card] History response contained no timestamped numeric points.', {
-          stage,
-          request,
-          retrievedData,
-        });
-      }
-    } catch (error) {
-      if (requestId !== this.requestId) return;
-      const message = this.errorMessage(error);
-      this.historyError = `${stage}: ${message}`;
-      console.error('[histogram-card] Time-history pipeline failed.', {
+    let receivedMessage = false;
+    let lastRetrievedData: HistoryStreamMessage | undefined;
+    let stage = 'subscribe to history/stream';
+    const connection = this.hass.connection;
+    this.historyTimeout = window.setTimeout(() => {
+      if (requestId !== this.requestId || receivedMessage) return;
+      this.failHistoryRequest(
+        requestId,
         stage,
         request,
-        retrievedData,
-        error,
-      });
-    } finally {
-      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
-      if (requestId === this.requestId) this.loading = false;
+        lastRetrievedData,
+        new Error(`No history stream message received within ${REQUEST_TIMEOUT_MS / 1000} seconds.`),
+      );
+    }, REQUEST_TIMEOUT_MS);
+
+    try {
+      const subscription = connection.subscribeMessage<HistoryStreamMessage>((history) => {
+        if (requestId !== this.requestId) return;
+        receivedMessage = true;
+        lastRetrievedData = history;
+        if (this.historyTimeout !== undefined) window.clearTimeout(this.historyTimeout);
+        this.historyTimeout = undefined;
+
+        try {
+          stage = 'normalize history stream message';
+          const now = Date.now();
+          const windowStart = now - periodDays * 86400000;
+          this.historyRange = { start: windowStart, end: now };
+          const incoming = this.normalizeHistory(history, entities, windowStart, now);
+          this.samples = this.mergeHistory(this.samples, incoming, windowStart);
+          this.historyError = '';
+          this.loading = false;
+
+          if (this.emptyHistoryTimer === undefined) {
+            this.emptyHistoryTimer = window.setTimeout(() => {
+              this.emptyHistoryTimer = undefined;
+              const pointCount = Object.values(this.samples).reduce((total, points) => total + points.length, 0);
+              if (requestId === this.requestId && pointCount === 0) {
+                console.warn('[histogram-card] History stream contained no timestamped numeric points.', {
+                  stage: 'validate normalized history stream',
+                  request,
+                  retrievedData: lastRetrievedData,
+                });
+              }
+            }, EMPTY_HISTORY_WARNING_MS);
+          }
+        } catch (error) {
+          this.failHistoryRequest(requestId, stage, request, history, error);
+        }
+      }, request);
+
+      subscription
+        .then((unsubscribe) => {
+          if (requestId !== this.requestId) {
+            unsubscribe();
+            return;
+          }
+          this.unsubscribeHistory = unsubscribe;
+        })
+        .catch((error: unknown) => {
+          this.failHistoryRequest(requestId, stage, request, lastRetrievedData, error);
+        });
+    } catch (error) {
+      this.failHistoryRequest(requestId, stage, request, lastRetrievedData, error);
     }
   }
 
   private normalizeHistory(
-    history: HistoryResponse,
+    history: HistoryStreamMessage,
     entities: string[],
     startTime: number,
     endTime: number,
   ): Record<string, HistoryPoint[]> {
-    const statesByEntity: Record<string, HistoryState[]> = {};
-    const addStates = (entity: string, states: HistoryState[]): void => {
-      statesByEntity[entity] = states;
-    };
-
-    if (!Array.isArray(history)) {
-      entities.forEach((entity) => addStates(entity, history[entity] ?? []));
-    } else if (history.length > 0 && Array.isArray(history[0])) {
-      (history as HistoryState[][]).forEach((states, index) => {
-        const entity = states.find((entry) => entry.entity_id)?.entity_id ?? entities[index];
-        if (entity) addStates(entity, states);
-      });
-    } else {
-      (history as HistoryState[]).forEach((entry) => {
-        const entity = entry.entity_id ?? (entities.length === 1 ? entities[0] : undefined);
-        if (entity) (statesByEntity[entity] ??= []).push(entry);
-      });
-    }
-
     return Object.fromEntries(
       entities.map((entity) => {
-        const points = (statesByEntity[entity] ?? [])
+        const points = (history.states[entity] ?? [])
           .map((entry) => {
             const value = this.parseNumericState(entry.s ?? entry.state);
             const timestamp = this.parseTimestamp(entry.lu ?? entry.last_updated ?? entry.lc ?? entry.last_changed);
@@ -188,6 +201,50 @@ export class HistogramCard extends LitElement {
         return [entity, points];
       }),
     );
+  }
+
+  private mergeHistory(
+    current: Record<string, HistoryPoint[]>,
+    incoming: Record<string, HistoryPoint[]>,
+    startTime: number,
+  ): Record<string, HistoryPoint[]> {
+    return Object.fromEntries(
+      Object.entries(incoming).map(([entity, points]) => {
+        const unique = new Map<string, HistoryPoint>();
+        const previousPoints = current[entity] ?? [];
+        const carryIn = previousPoints.filter((point) => point.timestamp < startTime).pop();
+        const retained = [...previousPoints, ...points].filter((point) => point.timestamp >= startTime);
+        if (carryIn && !retained.some((point) => point.timestamp === startTime)) {
+          retained.unshift({ timestamp: startTime, value: carryIn.value });
+        }
+        retained.forEach((point) => unique.set(`${point.timestamp}:${point.value}`, point));
+        return [entity, [...unique.values()].sort((a, b) => a.timestamp - b.timestamp)];
+      }),
+    );
+  }
+
+  private failHistoryRequest(
+    requestId: number,
+    stage: string,
+    request: object,
+    retrievedData: unknown,
+    error: unknown,
+  ): void {
+    if (requestId !== this.requestId) return;
+    this.historyError = `${stage}: ${this.errorMessage(error)}`;
+    this.loading = false;
+    this.requestId += 1;
+    this.stopHistoryStream();
+    this.retryTimer = window.setTimeout(() => {
+      this.retryTimer = undefined;
+      this.loadHistory(true);
+    }, RETRY_DELAY_MS);
+    console.error('[histogram-card] Time-history pipeline failed.', {
+      stage,
+      request,
+      retrievedData,
+      error,
+    });
   }
 
   private parseNumericState(raw: string | number | undefined): number {

@@ -24,7 +24,7 @@ Add **Time History Card** from the card picker, then configure:
 - A history period (1 day by default).
 - Optional horizontal and vertical axis labels.
 
-The card requests recorder history through Home Assistant's WebSocket API, includes the state active at the period start, and refreshes every five minutes. Sensor states must be numeric and have timestamps to be plotted.
+The card subscribes to Home Assistant's `history/stream` WebSocket feed, including the state active at the start of the selected period and subsequent updates. Sensor states must be numeric and have timestamps to be plotted.
 
 If history retrieval or processing fails, the card logs the pipeline stage, request, error, and any response received to the browser console. When the response contains no plottable points, it logs the raw response and a warning there as well.
 
