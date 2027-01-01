@@ -1,4 +1,5 @@
 {
   "name": "Histogram Card",
-  "filename": "ha-histogram-card.js"
+  "filename": "ha-histogram-card.js",
+  "render_readme": true
 }

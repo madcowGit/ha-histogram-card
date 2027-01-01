@@ -14,7 +14,7 @@ const onwarn = (warning, warn) => {
 export default {
   input: 'src/histogram-card.ts',
   output: {
-    file: './dist/ha-histogram-card.js',
+    file: './ha-histogram-card.js',
     format: 'es',
     inlineDynamicImports: true,
   },
@@ -23,7 +23,7 @@ export default {
     esbuild({ target: 'es2022' }),
     json(),
     serve({
-      contentBase: './dist',
+      contentBase: './',
       host: '0.0.0.0',
       port: 5000,
       allowCrossOrigin: true,

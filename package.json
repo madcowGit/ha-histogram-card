@@ -50,7 +50,7 @@
   "scripts": {
     "start": "rollup -c rollup.config.dev.js --watch",
     "build": "yarn clean && yarn lint && yarn rollup",
-    "clean": "rm -rf dist",
+    "clean": "rm -f ha-histogram-card.js",
     "lint": "eslint src/**/*.ts",
     "rollup": "rollup -c"
   }
