@@ -26,6 +26,7 @@ export class HistogramCard extends LitElement {
   @state() private historyError = '';
   @state() private historyDiagnostic = '';
   @state() private historyData = '';
+  @state() private historyStatus = 'Waiting for card setup.';
 
   private refreshTimer?: number;
   private requestId = 0;
@@ -75,7 +76,12 @@ export class HistogramCard extends LitElement {
     if (!this.hass || !this.config) return;
     const entities = [...new Set(this.config.series.map((series) => series.entity).filter(Boolean))];
     const key = `${entities.join(',')}|${this.config.period_days ?? 10}`;
-    if (!force && key === this.historyKey) return;
+    if (!force && key === this.historyKey) {
+      if (!this.historyData && !this.loading) {
+        this.historyStatus = 'Request skipped: history configuration unchanged.';
+      }
+      return;
+    }
     this.historyKey = key;
     const requestId = ++this.requestId;
     if (entities.length === 0) {
@@ -84,27 +90,28 @@ export class HistogramCard extends LitElement {
       this.historyError = '';
       this.historyDiagnostic = '';
       this.historyData = '';
+      this.historyStatus = 'No entities configured.';
       return;
     }
 
     const end = new Date();
     const start = new Date(end.getTime() - Math.max(0.01, this.config.period_days ?? 10) * 86400000);
+    const query = new URLSearchParams({
+      end_time: end.toISOString(),
+      filter_entity_id: entities.join(','),
+      no_attributes: '1',
+    });
+    const path = `history/period/${start.toISOString()}?${query}`;
     this.loading = true;
     this.historyError = '';
     this.historyDiagnostic = '';
     this.historyData = '';
+    this.historyStatus = `Requesting /api/${path}`;
     try {
-      const query = new URLSearchParams({
-        end_time: end.toISOString(),
-        filter_entity_id: entities.join(','),
-        no_attributes: '1',
-      });
-      const history = await this.hass.callApi<HistoryState[][] | HistoryState[]>(
-        'GET',
-        `history/period/${start.toISOString()}?${query}`,
-      );
+      const history = await this.hass.callApi<HistoryState[][] | HistoryState[]>('GET', path);
       if (requestId !== this.requestId) return;
       this.historyData = JSON.stringify(history, null, 2);
+      this.historyStatus = `Response received (${Array.isArray(history) ? history.length : 'non-array'} groups).`;
       const values: Record<string, number[]> = {};
       const diagnostics: string[] = [];
       const historyByEntity: Record<string, HistoryState[]> = {};
@@ -132,6 +139,7 @@ export class HistogramCard extends LitElement {
     } catch (error) {
       if (requestId !== this.requestId) return;
       this.historyError = error instanceof Error ? error.message : 'Unable to load entity history.';
+      this.historyStatus = `Request failed: ${this.historyError}`;
     } finally {
       if (requestId === this.requestId) this.loading = false;
     }
@@ -276,6 +284,7 @@ export class HistogramCard extends LitElement {
                 <div class="message">${this.historyDiagnostic}</div>
               `}
           <div class="message">Raw history response (debug)</div>
+          <div class="message">${this.historyStatus}</div>
           <pre class="history-data">${historyData}</pre>
           <div class="period">Last ${this.formatNumber(this.config.period_days ?? 10)} days</div>
         </div>
